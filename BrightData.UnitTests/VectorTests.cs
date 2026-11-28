@@ -1,10 +1,9 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using BrightData.Helper;
 using BrightData.LinearAlgebra;
 using BrightData.UnitTests.Helper;
-using Xunit;
 using AwesomeAssertions;
 
 namespace BrightData.UnitTests
@@ -61,7 +60,7 @@ namespace BrightData.UnitTests
             return otherB;
         }
 
-        [Fact]
+        [CudaFact]
         public void TestVectorCreation()
         {
             var values = Enumerable.Range(0, 10).Select(v => (float)v).ToArray();
@@ -98,19 +97,19 @@ namespace BrightData.UnitTests
             }
         }
 
-        [Fact]
+        [CudaFact]
         public void TestManhattanDistance()
         {
             TestDistances(DistanceMetric.Manhattan);
         }
 
-        [Fact]
+        [CudaFact]
         public void TestCosineDistance()
         {
             TestDistances(DistanceMetric.Cosine);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorColumnMatrix()
         {
             using var a = _cpu.CreateVector(5, i => i);
@@ -123,7 +122,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorRowMatrix()
         {
             using var a = _cpu.CreateVector(5, i => i);
@@ -136,7 +135,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorAdd()
         {
             using var a = _cpu.CreateVector(5, i => i);
@@ -148,7 +147,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorSubtract()
         {
             using var a = _cpu.CreateVector(5, i => i);
@@ -160,7 +159,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorPointwiseMultiply()
         {
             using var a = _cpu.CreateVector(5, i => i);
@@ -172,7 +171,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorDotProduct()
         {
             using var a = _cpu.CreateVector(5, i => i);
@@ -183,7 +182,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorL2Norm()
         {
             using var a = _cpu.CreateVector(5, i => i);
@@ -193,7 +192,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorAddInPlace()
         {
             using var cpu = _cpu.CreateVector(5, i => i * 2);
@@ -205,7 +204,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorSubtractInPlace()
         {
             using var cpu = _cpu.CreateVector(5, i => i * 2);
@@ -217,7 +216,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorSqrt()
         {
             using var a = _cpu.CreateVector(10, i => i * 2);
@@ -227,7 +226,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorGetNewVectorFromIndices()
         {
             using var a = _cpu.CreateVector(10, i => i * 2);
@@ -238,7 +237,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorCopyTo()
         {
             using var cpuA = _cpu.CreateVector(10, i => i * 2);
@@ -257,7 +256,7 @@ namespace BrightData.UnitTests
             AssertSame(cpuB, gpuB, mklB);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorClone()
         {
             using var a = _cpu.CreateVector(5, i => i);
@@ -269,7 +268,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorMultiply()
         {
             using var a = _cpu.CreateVector(5, i => i);
@@ -310,7 +309,7 @@ namespace BrightData.UnitTests
         //    FloatMath.AreApproximatelyEqual(a, e).Should().BeTrue();
         //}
 
-        [Fact]
+        [CudaFact]
         public void VectorEuclideanDistance()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -324,7 +323,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorCosineDistance()
         {
             var rand = new Random(0);
@@ -337,7 +336,7 @@ namespace BrightData.UnitTests
             AssertSameWithMaxDifference(10, cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorManhattanDistance()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -351,7 +350,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorMeanSquaredDistance()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -364,7 +363,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorSquaredEuclideanDistance()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -378,7 +377,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorAverage()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -390,7 +389,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorL1Norm()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -402,7 +401,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorAbs()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -414,7 +413,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorLog()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -427,7 +426,7 @@ namespace BrightData.UnitTests
             AssertSameWithMaxDifference(14, cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorStdDev()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -490,7 +489,7 @@ namespace BrightData.UnitTests
             return otherA.FindDistances([otherB, otherC], distanceMetric);
         }
 
-        [Fact]
+        [CudaFact]
         public void MultiEuclideanDistance()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -504,7 +503,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MultiManhattanDistance()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -517,7 +516,7 @@ namespace BrightData.UnitTests
             using var mkl = TestMultiDistance(_mkl, a, b, c, DistanceMetric.Manhattan);
             AssertSame(cpu, gpu, mkl);        }
 
-        [Fact]
+        [CudaFact]
         public void MultiCosineDistance()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -561,7 +560,7 @@ namespace BrightData.UnitTests
         //    FloatMath.AreApproximatelyEqual(distance, simpleDistance, 10).Should().BeTrue();
         //}
 
-        [Fact]
+        [CudaFact]
         public void VectorAddScalar()
         {
             using var vector = _cpu.CreateVector(1000, i => i);
@@ -571,7 +570,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorSigmoid()
         {
             using var a = _cpu.CreateVector(1000, i => i);
@@ -581,7 +580,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixVectorMultiply()
         {
             using var a = _cpu.CreateMatrix(256, 256, (x, y) => x * y);
@@ -598,7 +597,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorSplit()
         {
             const int blockCount = 3;
@@ -620,7 +619,7 @@ namespace BrightData.UnitTests
                 AssertSameAndThenDispose(cpu[i], gpu[i], mkl[i]);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorSoftMax()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -632,7 +631,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorSoftMaxDerivative()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -647,7 +646,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void VectorReverse()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -686,7 +685,7 @@ namespace BrightData.UnitTests
         //    FloatMath.AreApproximatelyEqual(simpleA, cpu).Should().BeTrue();
         //}
 
-        [Fact]
+        [CudaFact]
         public void TestFinite()
         {
             var vector = _cpu.CreateVector(0f, 1f, 2f, 3f, -1f);
@@ -699,7 +698,7 @@ namespace BrightData.UnitTests
             mklVector.IsEntirelyFinite().Should().BeTrue();
         }
 
-        [Fact]
+        [CudaFact]
         public void TestFinite2()
         {
             var vector = _cpu.CreateVector(0f, 1f, 2f, 3f, -1f, float.Epsilon);
@@ -712,7 +711,7 @@ namespace BrightData.UnitTests
             mklVector.IsEntirelyFinite().Should().BeTrue();
         }
 
-        [Fact]
+        [CudaFact]
         public void TestNotFinite()
         {
             var vector = _cpu.CreateVector(0f, 1f, 2f, 3f, float.NaN);
@@ -725,7 +724,7 @@ namespace BrightData.UnitTests
             mklVector.IsEntirelyFinite().Should().BeFalse();
         }
 
-        [Fact]
+        [CudaFact]
         public void TestNotFinite2()
         {
             var vector = _cpu.CreateVector(0f, 1f, 2f, 3f, float.NegativeInfinity);
@@ -738,7 +737,7 @@ namespace BrightData.UnitTests
             mklVector.IsEntirelyFinite().Should().BeFalse();
         }
 
-        [Fact]
+        [CudaFact]
         public void TestNotFinite3()
         {
             var vector = _cpu.CreateVector(0f, 1f, 2f, 3f, float.PositiveInfinity);
@@ -751,7 +750,7 @@ namespace BrightData.UnitTests
             mklVector.IsEntirelyFinite().Should().BeFalse();
         }
 
-        [Fact]
+        [CudaFact]
         public void TestRoundInPlace()
         {
             using var cpu = _cpu.CreateVector(0.5f, 0.75f, 1f, 1.5f, 0.25f, 0.1f, 0f, -1f);
@@ -774,7 +773,7 @@ namespace BrightData.UnitTests
             data[7].Should().Be(0f);
         }
 
-        [Fact]
+        [CudaFact]
         public void TestConstrain()
         {
             using var cpu = _cpu.CreateVector(0f, 1f, -1f, float.NaN, float.NegativeInfinity, float.PositiveInfinity);
@@ -794,7 +793,7 @@ namespace BrightData.UnitTests
             cpu[5].Should().Be(float.MaxValue);
         }
 
-        [Fact]
+        [CudaFact]
         public void TestConstrain2()
         {
             using var cpu = _cpu.CreateVector(0f, 2f, -2f, float.NaN, float.NegativeInfinity, float.PositiveInfinity);

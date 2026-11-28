@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using BrightData.Helper;
 using BrightData.LinearAlgebra;
@@ -136,7 +136,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TestMatrixCreationFromRows()
         {
             var values = new[] {
@@ -159,7 +159,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TestMatrixCreationFromColumns()
         {
             var values = new[] {
@@ -182,49 +182,49 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplication()
         {
             CheckMatrixMultiplication(5, 2, 5);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplication2()
         {
             CheckMatrixMultiplication(500, 200, 500);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplication3()
         {
             CheckMatrixMultiplication(5, 5, 5);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplication4()
         {
             CheckMatrixMultiplication(5, 10, 5);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplication5()
         {
             CheckMatrixMultiplication(5, 10, 2);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplication6()
         {
             CheckMatrixMultiplication(50, 10, 2);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplication7()
         {
             CheckMatrixMultiplication(2, 10, 20);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplication8()
         {
             CheckMatrixMultiplication(20, 1, 19);
@@ -240,43 +240,43 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTranspose()
         {
             Transpose(2, 5);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTranspose2()
         {
             Transpose(5, 2);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTranspose3()
         {
             Transpose(500, 2);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTranspose4()
         {
             Transpose(2, 500);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTranspose5()
         {
             Transpose(20, 20);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTranspose6()
         {
             Transpose(500, 500);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTransposeAndMultiplication()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k);
@@ -287,7 +287,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTransposeAndMultiplication2()
         {
             using var a = _cpu.CreateMatrix(2, 6, (j, k) => k);
@@ -298,7 +298,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixAdd()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k);
@@ -309,7 +309,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSubtract()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k);
@@ -353,7 +353,7 @@ namespace BrightData.UnitTests
             mkl2.Dispose();
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixPointwiseMultiply()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k);
@@ -364,7 +364,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixPointwiseDivide()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k + 1);
@@ -375,7 +375,7 @@ namespace BrightData.UnitTests
             AssertSameWithMaxDifference(12, cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSqrt()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k + 1);
@@ -386,7 +386,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplyScalar()
         {
             const float scalar = 2.5f;
@@ -397,7 +397,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixColumn()
         {
             const int index = 7;
@@ -408,7 +408,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixColumnVector()
         {
             const int index = 7;
@@ -419,7 +419,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixRow()
         {
             const int index = 11;
@@ -430,7 +430,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixRowVector()
         {
             const int index = 11;
@@ -441,7 +441,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixRowSums()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k);
@@ -451,7 +451,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixColumnSums()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k);
@@ -461,7 +461,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixAddInPlace()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k);
@@ -472,7 +472,7 @@ namespace BrightData.UnitTests
             AssertSame(a, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSubtractInPlace()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k);
@@ -484,7 +484,7 @@ namespace BrightData.UnitTests
             AssertSame(a, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixAddToEachRow()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k * j);
@@ -497,7 +497,7 @@ namespace BrightData.UnitTests
             AssertSame(a, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixAddToEachColumn()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k * j);
@@ -510,7 +510,7 @@ namespace BrightData.UnitTests
             AssertSame(a, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplyEachRowWith()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k * j);
@@ -523,7 +523,7 @@ namespace BrightData.UnitTests
             AssertSame(a, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiplyEachColumnWith()
         {
             using var a = _cpu.CreateMatrix(2, 5, (j, k) => k * j);
@@ -536,7 +536,7 @@ namespace BrightData.UnitTests
             AssertSame(a, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSigmoidActivation()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -547,7 +547,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSigmoidDerivative()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -558,7 +558,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTanhActivation()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -569,7 +569,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTanhDerivative()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -580,7 +580,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixReluActivation()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -591,7 +591,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixReluDerivative()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -602,7 +602,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixLeakyReluActivation()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -613,7 +613,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixLeakyReluDerivative()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -624,7 +624,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSoftmaxActivation()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -635,7 +635,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSoftmaxPerRow()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -646,7 +646,7 @@ namespace BrightData.UnitTests
             AssertSameAndThenDispose(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixRowVector2()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -657,7 +657,7 @@ namespace BrightData.UnitTests
             AssertSameAndThenDispose(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixRowVectorsTransposed()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -669,7 +669,7 @@ namespace BrightData.UnitTests
             AssertSameAndThenDispose(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSoftmaxDerivative()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -680,7 +680,7 @@ namespace BrightData.UnitTests
             AssertSameAndThenDispose(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSoftmaxPerRowDerivative()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>(0, 1);
@@ -697,7 +697,7 @@ namespace BrightData.UnitTests
             AssertSameAndThenDispose(8, cpu2, gpu2, mkl2);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixNewMatrixFromRows()
         {
             var rows = new uint[] { 7, 8, 9 };
@@ -708,7 +708,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixNewMatrixFromColumns()
         {
             var cols = new uint[] { 1, 2, 9 };
@@ -741,7 +741,7 @@ namespace BrightData.UnitTests
         //    AssertSame(a, gpu, mkl);
         //}
 
-        [Fact]
+        [CudaFact]
         public void MatrixClear()
         {
             using var a = _cpu.CreateMatrix(15, 23, (j, k) => k + 1);
@@ -751,7 +751,7 @@ namespace BrightData.UnitTests
             AssertSame(a, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixClone()
         {
             using var a = _cpu.CreateMatrix(12, 7, (j, k) => k + 1);
@@ -785,7 +785,7 @@ namespace BrightData.UnitTests
         //    FloatMath.AreApproximatelyEqual(a, e).Should().BeTrue();
         //}
 
-        [Fact]
+        [CudaFact]
         public void MatrixConcatColumns()
         {
             var rand = new Random();
@@ -797,7 +797,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixConcatRows()
         {
             var rand = new Random();
@@ -809,7 +809,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSplitColumns()
         {
             const int position = 2000;
@@ -836,7 +836,7 @@ namespace BrightData.UnitTests
             bottom.Dispose();
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixSplitRows()
         {
             const int position = 2000;
@@ -864,7 +864,7 @@ namespace BrightData.UnitTests
             right.Dispose();
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixL1Regularisation()
         {
             using var a = _cpu.CreateMatrix(6, 3, (x, y) => x * 2 + y);
@@ -927,7 +927,7 @@ namespace BrightData.UnitTests
         //    AssertSame(cpu, gpu, mkl);
         //}
 
-        [Fact]
+        [CudaFact]
         public void MatrixPow()
         {
             using var a = _cpu.CreateMatrix(6, 3, (x, y) => x * 2 + y);
@@ -958,7 +958,7 @@ namespace BrightData.UnitTests
         //    AssertSame(cpu, gpu, mkl);
         //}
 
-        [Fact]
+        [CudaFact]
         public void MatrixConstrain()
         {
             var distribution = _context.CreateNormalDistribution<float>(0, 5);
@@ -969,7 +969,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TestIdentity()
         {
             using var a = _cpu.CreateIdentityMatrix(1000);
@@ -1005,7 +1005,7 @@ namespace BrightData.UnitTests
         //    FloatMath.AreApproximatelyEqual(cpuS, gpuS).Should().BeTrue();
         //}
 
-        [Fact]
+        [CudaFact]
         public void MatrixToVector()
         {
             using var matrix = _cpu.CreateMatrix(3, 4, (x, y) => (x + 1) * (y + 1));

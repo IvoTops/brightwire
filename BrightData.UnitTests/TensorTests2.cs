@@ -1,12 +1,9 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
-using BrightData.Cuda;
 using BrightData.Helper;
-using BrightData.LinearAlgebra;
-using BrightData.MKL;
 using BrightData.UnitTests.Helper;
 using AwesomeAssertions;
 using Xunit;
@@ -14,12 +11,8 @@ using Xunit.Abstractions;
 
 namespace BrightData.UnitTests
 {
-    public class TensorTests2 : UnitTestBase
+    public class TensorTests2 : CudaBase
     {
-        readonly LinearAlgebraProvider<float> _linearAlgebraProvider;
-        readonly MklLinearAlgebraProvider     _mklLinearAlgebraProvider;
-        readonly CudaProvider                 _cudaProvider;
-        readonly CudaLinearAlgebraProvider    _cudaLinearAlgebraProvider;
         readonly ITestOutputHelper            _output;
 
         static readonly uint DefaultVectorSize  = 1000;
@@ -28,28 +21,14 @@ namespace BrightData.UnitTests
 
         public TensorTests2(ITestOutputHelper output)
         {
-            _output                    = output;
-            _linearAlgebraProvider     = new LinearAlgebraProvider<float>(_context);
-            _mklLinearAlgebraProvider  = new MklLinearAlgebraProvider(_context);
-            _cudaProvider              = _context.CreateCudaProvider(Path.Combine(Environment.CurrentDirectory, "cuda", "brightwire.ptx"));
-            _cudaLinearAlgebraProvider = new CudaLinearAlgebraProvider(_context, _cudaProvider);
+            _output = output;
         }
 
-        public override void Dispose()
-        {
-            GC.SuppressFinalize(this);
-            _linearAlgebraProvider.Dispose();
-            _cudaLinearAlgebraProvider.Dispose();
-            _cudaProvider.Dispose();
-            _mklLinearAlgebraProvider.Dispose();
-            base.Dispose();
-        }
-
-        [Fact]
+        [CudaFact]
         public void TestCudaDirectInitialization()
         {
             var span = new ReadOnlySpan<float>([1, 2, 3, 4, 5, 6, 7, 8], 2, 2);
-            var segment = _cudaLinearAlgebraProvider.CreateSegment((uint)span.Length, false);
+            var segment = _cuda.CreateSegment((uint)span.Length, false);
             segment.CopyFrom(span);
             var test = segment.ToNewArray();
             test.Should().BeEquivalentTo(span.ToArray());
@@ -58,7 +37,7 @@ namespace BrightData.UnitTests
         [Fact]
         public void Serialisation()
         {
-            using var vector = _linearAlgebraProvider.CreateVector(10, i => i + 1);
+            using var vector = _cpu.CreateVector(10, i => i + 1);
             using var buffer = new MemoryStream();
             using var writer = new BinaryWriter(buffer, Encoding.UTF8, true);
             vector.WriteTo(writer);
@@ -113,138 +92,138 @@ namespace BrightData.UnitTests
             }
         }
 
-        [Fact]
+        [CudaFact]
         public void DotProduct()
         {
-            using var vector = _linearAlgebraProvider.CreateVector(DefaultVectorSize, false);
+            using var vector = _cpu.CreateVector(DefaultVectorSize, false);
             vector.MapIndexedInPlace((i, v) => i);
 
             Test(
                 vector, 
-                _mklLinearAlgebraProvider.CreateVector(DefaultVectorSize, false), 
-                _cudaLinearAlgebraProvider.CreateVector(DefaultVectorSize, false), 
+                _mkl.CreateVector(DefaultVectorSize, false),
+                _cuda.CreateVector(DefaultVectorSize, false),
                 (v1, v2) => v1.DotProduct(v2),
                 (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2)
             );
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTranspose()
         {
             var index = 1;
             const int rowCount = 3, columnCount = 2;
-            using var matrix = _linearAlgebraProvider.CreateMatrix(rowCount, columnCount, (i, j) => index++);
+            using var matrix = _cpu.CreateMatrix(rowCount, columnCount, (i, j) => index++);
 
             Test(
                 matrix, 
-                _mklLinearAlgebraProvider.CreateMatrix(rowCount, columnCount, false), 
-                _cudaLinearAlgebraProvider.CreateMatrix(rowCount, columnCount, false), 
+                _mkl.CreateMatrix(rowCount, columnCount, false),
+                _cuda.CreateMatrix(rowCount, columnCount, false),
                 (v1, v2) => v1.Transpose(),
                 (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2)
             );
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixMultiply()
         {
             var index = 1;
             uint rowCount = 2;
             uint columnCount = 2;
-            using var matrix = _linearAlgebraProvider.CreateMatrix(rowCount, columnCount, (i, j) => index++);
+            using var matrix = _cpu.CreateMatrix(rowCount, columnCount, (i, j) => index++);
 
             Test(
                 matrix, 
-                _mklLinearAlgebraProvider.CreateMatrix(rowCount, columnCount, false), 
-                _cudaLinearAlgebraProvider.CreateMatrix(rowCount, columnCount, false), 
+                _mkl.CreateMatrix(rowCount, columnCount, false),
+                _cuda.CreateMatrix(rowCount, columnCount, false),
                 (v1, v2) => v1.Multiply(v2),
                 (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2)
             );
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTransposeThisAndMultiply()
         {
-            using var matrix = _linearAlgebraProvider.CreateMatrix(DefaultRowCount, DefaultColumnCount, false);
+            using var matrix = _cpu.CreateMatrix(DefaultRowCount, DefaultColumnCount, false);
             matrix.MapIndexedInPlace((i, j, v) => (i+1) * (j+1));
 
             Test(
                 matrix, 
-                _mklLinearAlgebraProvider.CreateMatrix(DefaultRowCount, DefaultColumnCount, false), 
-                _cudaLinearAlgebraProvider.CreateMatrix(DefaultRowCount, DefaultColumnCount, false), 
+                _mkl.CreateMatrix(DefaultRowCount, DefaultColumnCount, false),
+                _cuda.CreateMatrix(DefaultRowCount, DefaultColumnCount, false),
                 (v1, v2) => v1.TransposeThisAndMultiply(v2),
                 (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2, 12)
             );
         }
 
-        [Fact]
+        [CudaFact]
         public void MatrixTransposeAndMultiply()
         {
-            using var matrix = _linearAlgebraProvider.CreateMatrix(DefaultRowCount, DefaultColumnCount, false);
+            using var matrix = _cpu.CreateMatrix(DefaultRowCount, DefaultColumnCount, false);
             matrix.MapIndexedInPlace((i, j, v) => (i+1) * (j+1));
 
             Test(
                 matrix, 
-                _mklLinearAlgebraProvider.CreateMatrix(DefaultRowCount, DefaultColumnCount, false), 
-                _cudaLinearAlgebraProvider.CreateMatrix(DefaultRowCount, DefaultColumnCount, false), 
+                _mkl.CreateMatrix(DefaultRowCount, DefaultColumnCount, false),
+                _cuda.CreateMatrix(DefaultRowCount, DefaultColumnCount, false),
                 (v1, v2) => v1.TransposeAndMultiply(v2),
                 (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2, 10)
             );
         }
 
-        [Fact]
+        [CudaFact]
         public void Svd()
         {
             const int rowCount = 2, columnCount = 2;
-            using var matrix = _linearAlgebraProvider.CreateMatrix(rowCount, columnCount, false);
+            using var matrix = _cpu.CreateMatrix(rowCount, columnCount, false);
             matrix.MapIndexedInPlace((i, j, v) => (i+1) * (j+1));
 
-            var cudaMatrix = _cudaLinearAlgebraProvider.CreateMatrix(rowCount, columnCount, matrix.Segment);
+            var cudaMatrix = _cuda.CreateMatrix(rowCount, columnCount, matrix.Segment);
             var (u, s, vt) = cudaMatrix.Svd();
 
-            var mklMatrix = _mklLinearAlgebraProvider.CreateMatrix(rowCount, columnCount, matrix.Segment);
+            var mklMatrix = _mkl.CreateMatrix(rowCount, columnCount, matrix.Segment);
             var (u2, s2, vt2) = mklMatrix.Svd();
         }
 
-        [Fact]
+        [CudaFact]
         public void L2Norm()
         {
-            using var vector = _linearAlgebraProvider.CreateVector(DefaultVectorSize, false);
+            using var vector = _cpu.CreateVector(DefaultVectorSize, false);
             vector.MapIndexedInPlace((i, v) => i);
 
             Test(
                 vector, 
-                _mklLinearAlgebraProvider.CreateVector(DefaultVectorSize, false), 
-                _cudaLinearAlgebraProvider.CreateVector(DefaultVectorSize, false), 
+                _mkl.CreateVector(DefaultVectorSize, false),
+                _cuda.CreateVector(DefaultVectorSize, false),
                 (v1, v2) => v1.L2Norm(),
                 (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2)
             );
         }
 
-        [Fact]
+        [CudaFact]
         public void PointwiseMultiply()
         {
-            using var vector = _linearAlgebraProvider.CreateVector(DefaultVectorSize, false);
+            using var vector = _cpu.CreateVector(DefaultVectorSize, false);
             vector.MapIndexedInPlace((i, v) => i);
 
             Test(
                 vector, 
-                _mklLinearAlgebraProvider.CreateVector(DefaultVectorSize, false), 
-                _cudaLinearAlgebraProvider.CreateVector(DefaultVectorSize, false), 
+                _mkl.CreateVector(DefaultVectorSize, false),
+                _cuda.CreateVector(DefaultVectorSize, false),
                 (v1, v2) => v1.PointwiseMultiply(v2),
                 (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2)
             );
         }
 
-        [Fact]
+        [CudaFact]
         public void PointwiseDivide()
         {
-            using var vector = _linearAlgebraProvider.CreateVector(DefaultVectorSize, false);
+            using var vector = _cpu.CreateVector(DefaultVectorSize, false);
             vector.MapIndexedInPlace((i, v) => i+1);
 
             Test(
                 vector, 
-                _mklLinearAlgebraProvider.CreateVector(DefaultVectorSize, false), 
-                _cudaLinearAlgebraProvider.CreateVector(DefaultVectorSize, false), 
+                _mkl.CreateVector(DefaultVectorSize, false),
+                _cuda.CreateVector(DefaultVectorSize, false),
                 (v1, v2) => v1.PointwiseDivide(v2),
                 (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2, 14)
             );
@@ -253,10 +232,10 @@ namespace BrightData.UnitTests
         [Fact]
         public void TestEuclideanDistance()
         {
-            using var vector1 = _linearAlgebraProvider.CreateVector(4, 1f);
-            using var vector2 = _linearAlgebraProvider.CreateVector(4, 2f);
-            using var vector3 = _linearAlgebraProvider.CreateVector(4, 3f);
-            using var vector4 = _linearAlgebraProvider.CreateVector(4, 4f);
+            using var vector1 = _cpu.CreateVector(4, 1f);
+            using var vector2 = _cpu.CreateVector(4, 2f);
+            using var vector3 = _cpu.CreateVector(4, 3f);
+            using var vector4 = _cpu.CreateVector(4, 4f);
 
             var distance1 = vector1.EuclideanDistance(vector3);
             var distance2 = vector1.EuclideanDistance(vector4);
@@ -270,7 +249,7 @@ namespace BrightData.UnitTests
             vector[0].Should().Be(distance1);
             vector[1].Should().Be(distance2);
 
-            using var matrix = _linearAlgebraProvider.FindDistances(vectorGroup1, vectorGroup2, DistanceMetric.Euclidean);
+            using var matrix = _cpu.FindDistances(vectorGroup1, vectorGroup2, DistanceMetric.Euclidean);
 
             matrix[0, 0].Should().Be(distance1);
             matrix[1, 0].Should().Be(distance2);
@@ -278,14 +257,14 @@ namespace BrightData.UnitTests
             matrix[1, 1].Should().Be(distance4);
         }
 
-        [Fact]
+        [CudaFact]
         public void TestSum()
         {
-            using var vector = _linearAlgebraProvider.CreateVector([.. 1025.AsRange().Select(i => (float)(i + 1))]);
+            using var vector = _cpu.CreateVector([.. 1025.AsRange().Select(i => (float)(i + 1))]);
             Test(
                 vector, 
-                _mklLinearAlgebraProvider.CreateVector(vector), 
-                _cudaLinearAlgebraProvider.CreateVector(vector), 
+                _mkl.CreateVector(vector),
+                _cuda.CreateVector(vector),
                 (a, b) => a.Sum(), 
                 (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2)
             );
@@ -294,13 +273,13 @@ namespace BrightData.UnitTests
         [Fact] public void TestTensorMultiply()
         {
             uint index = 1;
-            using var tensor = _linearAlgebraProvider.CreateTensor3D(
-                _linearAlgebraProvider.CreateMatrix(2, 2, (_, _) => index++),
-                _linearAlgebraProvider.CreateMatrix(2, 2, (_, _) => index++)
+            using var tensor = _cpu.CreateTensor3D(
+                _cpu.CreateMatrix(2, 2, (_, _) => index++),
+                _cpu.CreateMatrix(2, 2, (_, _) => index++)
             );
             index = 1;
 
-            using var matrix = _linearAlgebraProvider.CreateMatrix(2, 2, (_, _) => index++);
+            using var matrix = _cpu.CreateMatrix(2, 2, (_, _) => index++);
             using var multiply1 = tensor.MultiplyEachMatrixBy(matrix);
 
             using var matrix2 = tensor.Reshape(tensor.Depth * tensor.RowCount, tensor.ColumnCount);

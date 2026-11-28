@@ -1,10 +1,9 @@
-﻿using System;
+using System;
 using System.Linq;
 using BrightData.Helper;
 using BrightData.LinearAlgebra;
 using BrightData.UnitTests.Helper;
 using AwesomeAssertions;
-using Xunit;
 using BrightWire.ExecutionGraph.Helper;
 
 namespace BrightData.UnitTests
@@ -32,7 +31,7 @@ namespace BrightData.UnitTests
             return otherB;
         }
 
-        [Fact]
+        [CudaFact]
 		public void TensorConvertToVector()
         {
             using var cpuTensor = _cpu.CreateTensor3DAndThenDisposeInput(3.AsRange().Select(i => _cpu.CreateMatrix(4, 4, (j, k) => (i + 1) * (j + 1) * (k + 1))).ToArray());
@@ -45,7 +44,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorCreateFromVector()
         {
             const int depth = 3, rows = 4, columns = 4;
@@ -61,7 +60,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorConvertToMatrix()
         {
             using var cpuTensor = _cpu.CreateTensor3D(Enumerable.Range(0, 3).Select(i => _cpu.CreateMatrix(4, 4, (j, k) => (i + 1) * (j + 1) * (k + 1))).ToArray());
@@ -73,7 +72,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorCreateFromMatrix()
         {
             const int depth = 3, rows = 4, columns = 4;
@@ -87,7 +86,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorAddPadding()
         {
             using var cpuTensor = _cpu.CreateTensor3D(Enumerable.Range(0, 3).Select(i => _cpu.CreateMatrix(4, 4, (j, k) => (i + 1) * (j + 1) * (k + 1))).ToArray());
@@ -97,7 +96,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorRemovePadding()
         {
             using var cpuTensor = _cpu.CreateTensor3D(Enumerable.Range(0, 3).Select(i => _cpu.CreateMatrix(4, 4, (j, k) => (i + 1) * (j + 1) * (k + 1))).ToArray());
@@ -107,7 +106,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorAddPadding2()
         {
             using var cpuTensor = _cpu.CreateTensor3D(Enumerable.Range(0, 3).Select(i => _cpu.CreateMatrix(4, 4, (j, k) => (i + 1) * (j + 1) * (k + 1))).ToArray());
@@ -130,55 +129,55 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorIm2Col()
         {
             CheckTensorIm2Col(4, 4, 3, 2, 2, 2, 2, false);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorIm2Col2()
         {
             CheckTensorIm2Col(8, 8, 1, 2, 2, 2, 2, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorIm2Col3()
         {
             CheckTensorIm2Col(8, 8, 2, 2, 2, 1, 1, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorIm2Col4()
         {
             CheckTensorIm2Col(8, 8, 2, 1, 2, 1, 1, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorIm2Col5()
         {
             CheckTensorIm2Col(8, 8, 2, 2, 1, 1, 1, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorIm2Col6()
         {
             CheckTensorIm2Col(8, 8, 3, 2, 1, 2, 2, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorIm2Col7()
         {
             CheckTensorIm2Col(8, 8, 3, 2, 1, 1, 1, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorIm2Col8()
         {
             CheckTensorIm2Col(8, 8, 3, 8, 1, 1, 1, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorIm2Col9()
         {
             CheckTensorIm2Col(12, 8, 1, 4, 1, 1, 1, true);
@@ -199,7 +198,7 @@ namespace BrightData.UnitTests
             }
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMaxPool()
         {
             const uint filterWidth = 2, filterHeight = 2, xStride = 2, yStride = 2, inputWidth = 4, inputHeight = 4;
@@ -239,49 +238,49 @@ namespace BrightData.UnitTests
             }
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMaxPool2()
         {
             CheckTensorMaxPool(8, 8, 3, 2, 2, 2, 2, false, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMaxPool3()
         {
             CheckTensorMaxPool(8, 8, 3, 2, 2, 2, 2, true, false);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMaxPool4()
         {
             CheckTensorMaxPool(8, 8, 3, 2, 2, 2, 2, true, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMaxPool5()
         {
             CheckTensorMaxPool(8, 8, 3, 2, 1, 2, 2, true, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMaxPool6()
         {
             CheckTensorMaxPool(8, 8, 3, 1, 2, 2, 2, true, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMaxPool7()
         {
             CheckTensorMaxPool(8, 8, 2, 2, 1, 1, 1, true, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMaxPool8()
         {
             CheckTensorMaxPool(8, 8, 1, 1, 2, 1, 1, true, true);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMaxPoolBlankIrregular()
         {
             const int rows = 7, columns = 7, depth = 8, filterWidth = 2, filterHeight = 2, xStride = 2, yStride = 2;
@@ -388,43 +387,43 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(mklReverseIm2Col, cpuReverseIm2Col);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorReverseIm2Col()
         {
             CheckTensorReverseIm2Col(2, 2, 2, 2, 1, 1, 4, 4);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorReverseIm2Col2()
         {
             CheckTensorReverseIm2Col(2, 2, 2, 2, 1, 2, 4, 4);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorReverseIm2Col3()
         {
             CheckTensorReverseIm2Col(2, 2, 2, 2, 2, 1, 4, 4);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorReverseIm2Col4()
         {
             CheckTensorReverseIm2Col(2, 2, 2, 2, 2, 2, 4, 4);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorReverseIm2Col5()
         {
             CheckTensorReverseIm2Col(2, 2, 1, 1, 2, 2, 4, 4);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorReverseIm2Col6()
         {
             CheckTensorReverseIm2Col(2, 1, 1, 1, 1, 1, 4, 4);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorReverseIm2Col7()
         {
             CheckTensorReverseIm2Col(10, 3, 1, 1, 1, 2, 10, 12);
@@ -440,7 +439,7 @@ namespace BrightData.UnitTests
             return _context.CreateReadOnlyTensor3D([.. depth.AsRange().Select(k => CheckCreateMatrix(k, rows, columns, valueProvider))]);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DCreate()
         {
             const uint rows = 3, columns = 4, depth = 2, count = 5;
@@ -453,7 +452,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(cpuTensor, mklTensor);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DAddPadding()
         {
             var data = Enumerable.Range(0, 5)
@@ -469,7 +468,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(mklResult, cpuResult);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DRemovePadding()
         {
             var data = Enumerable.Range(0, 5)
@@ -485,7 +484,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(mklResult, cpuResult);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorCombineDepthSlices()
         {
             var tensor = CheckCreateTensor(3, 4, 2, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -499,7 +498,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(mklResult, cpuResult);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorCombineDepthSlices2()
         {
             var tensor = CheckCreateTensor(12, 6, 3, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -513,7 +512,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(mklResult, cpuResult);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorAddInPlace()
         {
             var tensor = CheckCreateTensor(3, 4, 2, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -533,7 +532,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(cpuTensor, mklTensor);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DMaxPool()
         {
             var data = Enumerable.Range(0, 5)
@@ -551,7 +550,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(cpuPooled, mklPooled);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DReverseMaxPool()
         {
             var data = Enumerable.Range(0, 5)
@@ -581,7 +580,7 @@ namespace BrightData.UnitTests
             }
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DIm2Col()
         {
             var data = Enumerable.Range(0, 5)
@@ -597,7 +596,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorMultiplyMatrix()
         {
             var data = Enumerable.Range(0, 5)
@@ -617,7 +616,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void TensorTransposeMultiplyMatrix()
         {
             var tensor = CheckCreateTensor(4, 4, 4, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -635,7 +634,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor3DToVector()
         {
             var data = CheckCreateTensor(4, 3, 2, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -655,7 +654,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(mklTensor, mklTensor2);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor3DToVector2()
         {
             var data = CheckCreateTensor(4, 3, 2, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -677,7 +676,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(vector, mklVector);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor3DToMatrix()
         {
             var data = CheckCreateTensor(4, 3, 2, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -699,7 +698,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(matrix, mklMatrix);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor3DToTensor4D()
         {
             var data = CheckCreateTensor(12, 3, 2, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -715,7 +714,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(tensor2, mklTensor2);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DToMatrix()
         {
             var data = Enumerable.Range(0, 5)
@@ -738,7 +737,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(cpuMatrix, mklMatrix);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor3DAddVectorToEachRow()
         {
             var tensor = CheckCreateTensor(3, 4, 2, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -757,7 +756,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(cpuTensor, mklTensor);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor3DAddVectorToEachColumn()
         {
             var tensor = CheckCreateTensor(3, 4, 2, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -776,7 +775,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(cpuTensor, mklTensor);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor3DToFloatTensor()
         {
             var tensor = CheckCreateTensor(3, 4, 2, (i, j, k) => (i + 1) * (j + 1) * (k + 1));
@@ -790,7 +789,7 @@ namespace BrightData.UnitTests
             Math<float>.AreApproximatelyEqual(cpuTensor, mklTensor);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor3DTransposeThisAndMultiply()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>();
@@ -811,7 +810,7 @@ namespace BrightData.UnitTests
             AssertSameWithMaxDifference(8, cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor3DMultiply()
         {
             var normalDistribution = _context.CreateNormalDistribution<float>();
@@ -832,7 +831,7 @@ namespace BrightData.UnitTests
             AssertSameWithMaxDifference(8, cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DCounts()
         {
             var data = Enumerable.Range(0, 5)
@@ -857,7 +856,7 @@ namespace BrightData.UnitTests
             cpuTensor.RowCount.Should().Be(mklTensor.RowCount);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DColumnSums()
         {
             var data = Enumerable.Range(0, 5)
@@ -873,7 +872,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DGetTensorAt()
         {
             var data = 5.AsRange()
@@ -895,7 +894,7 @@ namespace BrightData.UnitTests
             }
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DReverseIm2Col()
         {
             const int rows = 4, columns = 4, depth = 1, count = 1, filterWidth = 2, filterHeight = 2, filterCount = 1, xStride = 2, yStride = 2;
@@ -921,7 +920,7 @@ namespace BrightData.UnitTests
             AssertSame(cpuReverseIm2Col, gpuReverseIm2Col, mklReverseIm2Col);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DReshapeAsVector()
         {
             var data = Enumerable.Range(0, 5)
@@ -937,7 +936,7 @@ namespace BrightData.UnitTests
             AssertSame(cpu, gpu, mkl);
         }
 
-        [Fact]
+        [CudaFact]
         public void Tensor4DReshapeAsMatrix()
         {
             var data = Enumerable.Range(0, 5)

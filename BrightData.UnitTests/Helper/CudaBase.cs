@@ -6,20 +6,15 @@ namespace BrightData.UnitTests.Helper
 {
     public class CudaBase : CpuBase
     {
-        readonly CudaProvider                        _cudaProvider;
-        protected readonly CudaLinearAlgebraProvider _cuda;
+        CudaLinearAlgebraProvider? _cudaLinearAlgebraProvider;
 
-        public CudaBase()
-        {
-            _cudaProvider = _context.CreateCudaProvider(Path.Combine(Environment.CurrentDirectory, "cuda", "brightwire.ptx"));
-            _cuda = new CudaLinearAlgebraProvider(_context, _cudaProvider);
-        }
+        protected CudaLinearAlgebraProvider _cuda => _cudaLinearAlgebraProvider ??= new(
+            _context, _context.CreateCudaProvider(Path.Combine(AppContext.BaseDirectory, "cuda", "brightwire.ptx")));
 
         public override void Dispose()
         {
             GC.SuppressFinalize(this);
-            _cuda.Dispose();
-            _cudaProvider.Dispose();
+            _cudaLinearAlgebraProvider?.Dispose();
             base.Dispose();
         }
     }

@@ -1,12 +1,11 @@
-﻿using BrightData.UnitTests.Helper;
+using BrightData.UnitTests.Helper;
 using AwesomeAssertions;
-using Xunit;
 
 namespace BrightData.UnitTests
 {
     public class MemoryTests : CudaBase
     {
-        [Fact]
+        [CudaFact]
         public void CudaMemoryLayerTest()
         {
 #if DEBUG

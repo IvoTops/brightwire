@@ -1,15 +1,14 @@
-﻿using System.Linq;
+using System.Linq;
 using BrightData.Helper;
 using BrightData.LinearAlgebra.Segments;
 using BrightData.UnitTests.Helper;
 using AwesomeAssertions;
-using Xunit;
 
 namespace BrightData.UnitTests
 {
     public class CudaTests : CudaBase
     {
-        [Fact]
+        [CudaFact]
         public void CopyToWrapperWithStride()
         {
             using var empty = _cuda.CreateSegment(24, true);
@@ -38,19 +37,19 @@ namespace BrightData.UnitTests
                 item.Dispose();
         }
 
-        [Fact]
+        [CudaFact]
         public void FindCosineDistance()
         {
             FindDistance(DistanceMetric.Cosine);
         }
 
-        [Fact]
+        [CudaFact]
         public void FindEuclideanDistance()
         {
             FindDistance(DistanceMetric.Euclidean);
         }
 
-        [Fact]
+        [CudaFact]
         public void FindManhattanDistance()
         {
             FindDistance(DistanceMetric.Manhattan);
