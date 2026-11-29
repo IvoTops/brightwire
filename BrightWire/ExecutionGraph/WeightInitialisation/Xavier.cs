@@ -6,7 +6,8 @@ using BrightData.LinearAlgebra;
 namespace BrightWire.ExecutionGraph.WeightInitialisation
 {
     /// <summary>
-    /// Xavier weight initialisation
+    /// Xavier (Glorot) weight initialisation: uniform between -limit and +limit, limit = sqrt(parameter / (inputs + outputs)).
+    /// With the default parameter 6 the weights' variance is 2 / (inputs + outputs)
     /// http://andyljones.tumblr.com/post/110998971763/an-explanation-of-xavier-initialization
     /// </summary>
     internal class Xavier(LinearAlgebraProvider<float> lap, float parameter = 6) : IWeightInitialisation
@@ -28,8 +29,10 @@ namespace BrightWire.ExecutionGraph.WeightInitialisation
         {
             var key = (inputSize, outputSize);
             if (!_distributionTable.TryGetValue(key, out var distribution)) {
-                var stdDev = _parameter / (inputSize + outputSize);
-                _distributionTable.Add(key, distribution = lap.Context.CreateContinuousDistribution<float>(0, stdDev));
+                // sqrt(parameter) / sqrt(inputs + outputs), and both signs: dividing by (inputs + outputs) itself made the weights
+                // sqrt(inputs + outputs) times too small, and drawing from 0 upwards made them all positive
+                var limit = _parameter / MathF.Sqrt(inputSize + outputSize);
+                _distributionTable.Add(key, distribution = lap.Context.CreateContinuousDistribution<float>(-limit, limit));
             }
             return distribution.Sample();
         }
