@@ -49,7 +49,21 @@ namespace BrightWire.ExecutionGraph.Node.Filter
                 var lap = context.GetLinearAlgebraProvider();
                 var input = signal;
                 var inputMatrix = input.GetMatrix();
-                var filter = lap.CreateMatrix(Weight.RowCount, Weight.ColumnCount, (_, _) => Math<float>.IsZero(_dropOutPercentage) ? 1f : _probabilityToDrop!.Sample() == 1 ? 0f : 1f / _dropOutPercentage);
+                Func<uint, uint, float> sample;
+                if (Math<float>.IsZero(_dropOutPercentage))
+                    sample = (_, _) => 1f;
+                else if (_dropOutPercentage >= 1f) {
+                    // every connection is dropped, without asking the sampler: there is no share kept to scale by (1 / 0 is infinity),
+                    // and the sampler keeps a connection once in a great while even at a rate of 1
+                    sample = (_, _) => 0f;
+                }
+                else {
+                    // the connections kept are scaled by 1 / (share kept), so the layer's expected output is the same with and without
+                    // drop connect
+                    var kept = 1f / (1f - _dropOutPercentage);
+                    sample = (_, _) => _probabilityToDrop!.Sample() == 1 ? 0f : kept;
+                }
+                var filter = lap.CreateMatrix(Weight.RowCount, Weight.ColumnCount, sample);
                 var filteredWeights = Weight.PointwiseMultiply(filter);
                 var output = FeedForwardInternal(inputMatrix, filteredWeights);
                 return (this, input.ReplaceWith(output), () => new Backpropagation(this, inputMatrix, filter, filteredWeights));
@@ -66,7 +80,10 @@ namespace BrightWire.ExecutionGraph.Node.Filter
         {
             base.ReadFrom(factory, reader);
             _dropOutPercentage = reader.ReadSingle();
-            _probabilityToDrop ??= factory.Context.CreateBernoulliDistribution(_dropOutPercentage);
+
+            // the sampler is made anew for the rate read: one kept from before would go on dropping at the old rate while the
+            // connections kept are scaled for the new one
+            _probabilityToDrop = factory.Context.CreateBernoulliDistribution(_dropOutPercentage);
         }
 
         public override void WriteTo(BinaryWriter writer)
