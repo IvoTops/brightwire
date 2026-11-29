@@ -94,38 +94,76 @@ namespace BrightWire.ExecutionGraph
 		/// </summary>
 		/// <param name="weight"></param>
 		/// <returns></returns>
-		public IGradientDescentOptimisation CreateWeightUpdater(IMatrix<float> weight) => CreateUpdater(weight, false);
+		public IGradientDescentOptimisation CreateWeightUpdater(IMatrix<float> weight) => CreateUpdater(weight, false, null);
 
 		/// <summary>
-		/// Creates the gradient descent optimiser of a bias (as a 1 x n matrix): what <see cref="CreateWeightUpdater"/> makes for
+		/// Creates the gradient descent optimiser of a bias (as a 1 x n matrix): what <see cref="CreateWeightUpdater(IMatrix{float})"/> makes for
 		/// weights, except that an optimiser OBJECT set on the property set (Use(IGradientDescentOptimisation)) is left out. That
 		/// one object is handed to every layer's weights; if it keeps state, the bias (another shape) must not be mixed into it.
 		/// The bias then gets plain gradient descent under the template optimiser (Adam, RMSProp...), if there is one.
 		/// </summary>
-		internal IGradientDescentOptimisation CreateBiasUpdater(IMatrix<float> bias) => CreateUpdater(bias, true);
+		/// <param name="bias">The bias as a 1 x n matrix</param>
+		/// <param name="layersOwn">The optimisers made for this one matrix (see <see cref="CreateWeightUpdater(IMatrix{float}, out IDisposable[])"/>)</param>
+		internal IGradientDescentOptimisation CreateBiasUpdater(IMatrix<float> bias, out IDisposable[] layersOwn)
+		{
+			var made = new List<IDisposable>(2);
+			var ret = CreateUpdater(bias, true, made);
+			layersOwn = [.. made];
+			return ret;
+		}
 
-		IGradientDescentOptimisation CreateUpdater(IMatrix<float> weight, bool isBias)
+		/// <summary>
+		/// <see cref="CreateWeightUpdater(IMatrix{float})"/>, and the optimisers that were made for this one matrix: they are the
+		/// layer's own, to dispose with the layer. That is the optimiser a template descriptor made (RMSProp, Adam...) and, apart
+		/// from it, the one inside it that a descriptor made (Use(ICreateGradientDescent)): the one around does not dispose the one
+		/// inside. Not the layer's own are the optimiser OBJECT set on the property set (Use(IGradientDescentOptimisation)), which
+		/// every layer is handed, and the factory's own plain gradient descent - whether handed out as they are or inside another.
+		/// </summary>
+		/// <param name="weight">The matrix the optimiser will update</param>
+		/// <param name="layersOwn">The optimisers made for this one matrix, the outer one first</param>
+		internal IGradientDescentOptimisation CreateWeightUpdater(IMatrix<float> weight, out IDisposable[] layersOwn)
+		{
+			var made = new List<IDisposable>(2);
+			var ret = CreateUpdater(weight, false, made);
+			layersOwn = [.. made];
+			return ret;
+		}
+
+		IGradientDescentOptimisation CreateUpdater(IMatrix<float> weight, bool isBias, List<IDisposable>? made)
 		{
 			var propertySet = CurrentPropertySet;
 
-			// look for the interface directly
-			var ret = propertySet.GradientDescent;
-			if (ret != null && isBias)
-				return propertySet.TemplateGradientDescentDescriptor?.Create(SimpleGradientDescent, weight, propertySet) ?? SimpleGradientDescent;
+			// look for the interface directly: one object for every layer's weights, and never for a bias
+			var shared = propertySet.GradientDescent;
+			var ret = isBias ? null : shared;
 
-			// look for a descriptor
-			if (ret == null) {
+			// look for a descriptor: what it makes is made for this matrix
+			if (shared == null) {
 				var createGradientDescent = propertySet.GradientDescentDescriptor;
-				if (createGradientDescent != null)
+				if (createGradientDescent != null) {
 					ret = createGradientDescent.Create(propertySet);
+					NoteMade(ret, null);
+				}
 			}
 
-			// look for a template based descriptor
+			// look for a template based descriptor: what it makes around the optimiser so far is made for this matrix too
 			var createTemplateGradientDescent = propertySet.TemplateGradientDescentDescriptor;
-			if (createTemplateGradientDescent != null)
-				ret = createTemplateGradientDescent.Create(ret ?? SimpleGradientDescent, weight, propertySet);
+			if (createTemplateGradientDescent != null) {
+				var inner = ret ?? SimpleGradientDescent;
+				ret = createTemplateGradientDescent.Create(inner, weight, propertySet);
+				NoteMade(ret, inner);
+			}
 
 			return ret ?? SimpleGradientDescent;
+
+			// the outer one first. A descriptor that hands back what it was given, the shared object or the factory's own plain gradient
+			// descent has made nothing. Told apart as objects, never by Equals: two optimisers that compare equal each hold their own
+			void NoteMade(IGradientDescentOptimisation? optimiser, IGradientDescentOptimisation? madeAround)
+			{
+				if (made == null || optimiser == null || ReferenceEquals(optimiser, madeAround) || ReferenceEquals(optimiser, shared) || ReferenceEquals(optimiser, SimpleGradientDescent))
+					return;
+				made.Insert(0, optimiser);
+			}
 		}
 
 		/// <summary>
@@ -285,11 +323,11 @@ namespace BrightWire.ExecutionGraph
 			var weight = weightInit.CreateWeight(inputSize, outputSize);
 
 			// get the gradient descent optimisations (the bias has its own, of the same kind)
-			var optimisation = CreateWeightUpdater(weight);
-			var biasOptimisation = FeedForward.CreateBiasUpdater(this, bias);
+			var optimisation = CreateWeightUpdater(weight, out var weightsOwn);
+			var biasOptimisation = FeedForward.CreateBiasUpdater(this, bias, out var biasOwn);
 
 			// create the layer
-			return new FeedForward(inputSize, outputSize, bias, weight, optimisation, biasOptimisation, name);
+			return new FeedForward(inputSize, outputSize, bias, weight, optimisation, biasOptimisation, [.. weightsOwn, .. biasOwn], name);
 		}
 
 		/// <summary>
@@ -321,10 +359,10 @@ namespace BrightWire.ExecutionGraph
 			var weight = weightInit.CreateWeight(inputSize, outputSize);
 
 			// get the gradient descent optimisations (the bias has its own, of the same kind)
-			var optimisation = CreateWeightUpdater(weight);
-			var biasOptimisation = FeedForward.CreateBiasUpdater(this, bias);
+			var optimisation = CreateWeightUpdater(weight, out var weightsOwn);
+			var biasOptimisation = FeedForward.CreateBiasUpdater(this, bias, out var biasOwn);
 
-			return new DropConnect(Context, dropoutPercentage, inputSize, outputSize, bias, weight, optimisation, biasOptimisation, name);
+			return new DropConnect(Context, dropoutPercentage, inputSize, outputSize, bias, weight, optimisation, biasOptimisation, [.. weightsOwn, .. biasOwn], name);
 		}
 
 		/// <summary>
@@ -338,7 +376,7 @@ namespace BrightWire.ExecutionGraph
 			// the bias has its own optimiser, of the kind the layers' weights get
 			var weightInit = GetWeightInitialisation();
 			var bias = weightInit.CreateBias(layer.InputSize);
-			return new TiedFeedForward(layer, bias, FeedForward.CreateBiasUpdater(this, bias), name);
+			return new TiedFeedForward(layer, bias, FeedForward.CreateBiasUpdater(this, bias, out var biasOwn), biasOwn, name);
 		}
 
 		/// <summary>

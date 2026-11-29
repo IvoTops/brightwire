@@ -36,8 +36,8 @@ namespace BrightWire.ExecutionGraph.Node.Filter
         float _dropOutPercentage;
         INonNegativeDiscreteDistribution? _probabilityToDrop;
 
-        public DropConnect(BrightDataContext context, float dropOutPercentage, uint inputSize, uint outputSize, IVector<float> bias, IMatrix<float> weight, IGradientDescentOptimisation updater, IGradientDescentOptimisation biasUpdater, string? name = null)
-            : base(inputSize, outputSize, bias, weight, updater, biasUpdater, name)
+        public DropConnect(BrightDataContext context, float dropOutPercentage, uint inputSize, uint outputSize, IVector<float> bias, IMatrix<float> weight, IGradientDescentOptimisation updater, IGradientDescentOptimisation biasUpdater, IDisposable[] ownedOptimisers, string? name = null)
+            : base(inputSize, outputSize, bias, weight, updater, biasUpdater, ownedOptimisers, name)
         {
             _dropOutPercentage = dropOutPercentage;
             _probabilityToDrop = context.CreateBernoulliDistribution(_dropOutPercentage);

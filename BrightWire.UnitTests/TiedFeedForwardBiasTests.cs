@@ -132,6 +132,36 @@ namespace BrightWire.UnitTests
             }
         }
 
+        /// <summary>Makes one such optimiser each time it is asked (Use(ICreateGradientDescent)): the one a template's optimiser is then made around</summary>
+        sealed class DisposableMaker : ICreateGradientDescent
+        {
+            public readonly List<Disposable> Made = [];
+
+            public IGradientDescentOptimisation Create(IPropertySet propertySet)
+            {
+                var ret = new Disposable(0, 0);
+                Made.Add(ret);
+                return ret;
+            }
+        }
+
+        [Fact]
+        public void DisposingTheLayerDisposesTheOptimiserInsideItsBiasOptimiser()
+        {
+            // the factory's default RMSProp is made around what the descriptor makes, and does not dispose it
+            var maker = new DisposableMaker();
+            _factory.CurrentPropertySet.Use(maker);
+            var (_, tied) = CreateLayers();
+
+            // three were made: for the layer's weights and bias, and for the tied layer's bias
+            maker.Made.Should().HaveCount(3);
+
+            // the tied layer disposes its own, once however often it is disposed, and none of the layer it is tied to
+            tied.Dispose();
+            tied.Dispose();
+            maker.Made.Select(o => o.Disposed).Should().Equal(0, 0, 1);
+        }
+
         [Fact]
         public void DisposingTheLayerDisposesItsBiasOptimiser()
         {

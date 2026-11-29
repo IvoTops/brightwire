@@ -364,7 +364,7 @@ namespace BrightWire
 		SquareRootN,
 
 		/// <summary>
-		/// Variances are calibrated by multiplying by twice the square root of the connection count
+		/// Variances are calibrated by multiplying by the square root of (two divided by the connection count)
 		/// </summary>
 		SquareRoot2N
 	}

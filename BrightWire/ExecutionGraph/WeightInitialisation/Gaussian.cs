@@ -44,8 +44,10 @@ namespace BrightWire.ExecutionGraph.WeightInitialisation
 
             var sample = _distribution.Sample();
             if(n > 0) {
+                // divided by the square root of the connection count, so a layer's output keeps its size whatever its width (multiplied,
+                // the weights of a wide layer grew with its width)
                 if (_varianceCalibration == GaussianVarianceCalibration.SquareRootN)
-                    sample *= MathF.Sqrt(n);
+                    sample /= MathF.Sqrt(n);
                 else if (_varianceCalibration == GaussianVarianceCalibration.SquareRoot2N)
                     sample *= MathF.Sqrt(2.0f / n);
             }

@@ -8,10 +8,11 @@ namespace BrightWire.ExecutionGraph.Node.Layer
     /// <summary>
     /// A feed forward layer with tied weights (from a previous feed forward layer)
     /// </summary>
-    internal class TiedFeedForward(IFeedForward layer, IVector<float> bias, IGradientDescentOptimisation biasUpdater, string? name = null)
+    internal class TiedFeedForward(IFeedForward layer, IVector<float> bias, IGradientDescentOptimisation biasUpdater, IDisposable[] ownedOptimisers, string? name = null)
         : NodeBase(name)
     {
         IGradientDescentOptimisation _biasUpdater = biasUpdater;
+        IDisposable[] _ownedOptimisers = ownedOptimisers;
 
         class Backpropagation(TiedFeedForward source, IMatrix<float> input) : SingleBackpropagationBase<TiedFeedForward>(source)
         {
@@ -39,13 +40,11 @@ namespace BrightWire.ExecutionGraph.Node.Layer
 
         protected override void DisposeInternal(bool isDisposing)
         {
-            // the bias's optimiser was made for this layer alone (an optimiser object that layers share is never handed to a bias), so
-            // what it holds - one matrix for RMSProp, two for Adam - goes with the layer. Once only: a second Dispose finds none
-            if (isDisposing) {
-                // ReSharper disable once ConditionalAccessQualifierIsNonNullableAccordingToAPIContract
-                _biasUpdater?.Dispose();
-                _biasUpdater = null!;
-            }
+            // the optimisers that were made for this layer's bias go with the layer, with what they hold (one matrix for RMSProp, two
+            // for Adam): the outer one and the one inside it, which the outer one does not dispose. An optimiser object that layers
+            // share is never handed to a bias. Once only: a second Dispose finds none
+            if (isDisposing)
+                FeedForward.DisposeOwned(ref _ownedOptimisers);
         }
 
         public override void ApplyError(NodeErrorType type, ITensor<float> delta, ILearningContext context)
@@ -100,8 +99,11 @@ namespace BrightWire.ExecutionGraph.Node.Layer
                 bias.CopyTo(_bias);
 
             // a node made from a saved graph has no optimiser yet
-            // ReSharper disable once ConstantNullCoalescingCondition
-            _biasUpdater ??= FeedForward.CreateBiasUpdater(factory, _bias);
+            // ReSharper disable once ConditionIsAlwaysTrueOrFalse
+            if (_biasUpdater == null) {
+                _biasUpdater = FeedForward.CreateBiasUpdater(factory, _bias, out var biasOwn);
+                FeedForward.AddOwned(ref _ownedOptimisers, biasOwn);
+            }
         }
 
         public override void OnDeserialise(IReadOnlyDictionary<string, NodeBase> graph)

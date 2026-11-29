@@ -8,11 +8,12 @@ namespace BrightWire.ExecutionGraph.Node.Layer
     /// Feed forward neural network
     /// https://en.wikipedia.org/wiki/Feedforward_neural_network
     /// </summary>
-    internal class FeedForward(uint inputSize, uint outputSize, IVector<float> bias, IMatrix<float> weight, IGradientDescentOptimisation updater, IGradientDescentOptimisation biasUpdater, string? name = null)
+    internal class FeedForward(uint inputSize, uint outputSize, IVector<float> bias, IMatrix<float> weight, IGradientDescentOptimisation updater, IGradientDescentOptimisation biasUpdater, IDisposable[] ownedOptimisers, string? name = null)
         : NodeBase(name), IFeedForward
     {
         IGradientDescentOptimisation _updater = updater;
         IGradientDescentOptimisation _biasUpdater = biasUpdater;
+        IDisposable[] _ownedOptimisers = ownedOptimisers;
 
         protected class Backpropagation(FeedForward source, IMatrix<float> input) : SingleBackpropagationBase<FeedForward>(source)
         {
@@ -49,6 +50,12 @@ namespace BrightWire.ExecutionGraph.Node.Layer
         {
             Bias.Dispose();
             Weight.Dispose();
+
+            // the optimisers that were made for this layer's weights and bias go with the layer, with what they hold (one matrix for
+            // RMSProp, two for Adam): the outer ones and those inside them, which the outer ones do not dispose. An object that every
+            // layer shares (Use(IGradientDescentOptimisation)) is not among them. Once only: a second Dispose finds none
+            if (isDisposing)
+                DisposeOwned(ref _ownedOptimisers);
         }
 
         public override void ApplyError(NodeErrorType type, ITensor<float> delta, ILearningContext context)
@@ -71,10 +78,47 @@ namespace BrightWire.ExecutionGraph.Node.Layer
         /// <summary>
         /// Creates the optimiser of a bias vector: the same kind the weights get (momentum, Adam...) with its own state, sized as a 1 x n matrix
         /// </summary>
-        internal static IGradientDescentOptimisation CreateBiasUpdater(GraphFactory factory, IVector<float> bias)
+        internal static IGradientDescentOptimisation CreateBiasUpdater(GraphFactory factory, IVector<float> bias, out IDisposable[] layersOwn)
         {
             using var template = bias.Reshape(1, null);
-            return factory.CreateBiasUpdater(template);
+            return factory.CreateBiasUpdater(template, out layersOwn);
+        }
+
+        /// <summary>
+        /// Disposes the optimisers a layer owns and leaves it owning none (a node made from a saved graph has no list before its state
+        /// is read). Every one of them is disposed, also when one throws: what was thrown is passed on after the last one - as it was
+        /// thrown when it is the only failure, together in an AggregateException otherwise.
+        /// </summary>
+        internal static void DisposeOwned(ref IDisposable[] owned)
+        {
+            var optimisers = owned;
+            owned = [];
+            // ReSharper disable once ConditionIsAlwaysTrueOrFalse
+            if (optimisers == null)
+                return;
+
+            System.Collections.Generic.List<Exception>? failures = null;
+            foreach (var optimiser in optimisers) {
+                try {
+                    optimiser.Dispose();
+                }
+                catch (Exception ex) {
+                    (failures ??= []).Add(ex);
+                }
+            }
+            if (failures is [var only])
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(only).Throw();
+            if (failures != null)
+                throw new AggregateException(failures);
+        }
+
+        /// <summary>
+        /// Adds optimisers to those a layer owns
+        /// </summary>
+        internal static void AddOwned(ref IDisposable[] owned, IDisposable[] made)
+        {
+            // ReSharper disable once ConditionIsAlwaysTrueOrFalse
+            owned = owned == null ? made : [.. owned, .. made];
         }
 
         public void UpdateBias(IMatrix<float> delta, ILearningContext context)
@@ -135,10 +179,16 @@ namespace BrightWire.ExecutionGraph.Node.Layer
             else
                 weight.CopyTo(Weight);
 
-            // ReSharper disable once ConstantNullCoalescingCondition
-            _updater ??= factory.CreateWeightUpdater(Weight);
-            // ReSharper disable once ConstantNullCoalescingCondition
-            _biasUpdater ??= CreateBiasUpdater(factory, Bias);
+            // ReSharper disable once ConditionIsAlwaysTrueOrFalse
+            if (_updater == null) {
+                _updater = factory.CreateWeightUpdater(Weight, out var weightsOwn);
+                AddOwned(ref _ownedOptimisers, weightsOwn);
+            }
+            // ReSharper disable once ConditionIsAlwaysTrueOrFalse
+            if (_biasUpdater == null) {
+                _biasUpdater = CreateBiasUpdater(factory, Bias, out var biasOwn);
+                AddOwned(ref _ownedOptimisers, biasOwn);
+            }
         }
 
         public override void WriteTo(BinaryWriter writer)
