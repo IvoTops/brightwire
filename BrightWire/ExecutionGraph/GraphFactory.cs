@@ -94,12 +94,24 @@ namespace BrightWire.ExecutionGraph
 		/// </summary>
 		/// <param name="weight"></param>
 		/// <returns></returns>
-		public IGradientDescentOptimisation CreateWeightUpdater(IMatrix<float> weight)
+		public IGradientDescentOptimisation CreateWeightUpdater(IMatrix<float> weight) => CreateUpdater(weight, false);
+
+		/// <summary>
+		/// Creates the gradient descent optimiser of a bias (as a 1 x n matrix): what <see cref="CreateWeightUpdater"/> makes for
+		/// weights, except that an optimiser OBJECT set on the property set (Use(IGradientDescentOptimisation)) is left out. That
+		/// one object is handed to every layer's weights; if it keeps state, the bias (another shape) must not be mixed into it.
+		/// The bias then gets plain gradient descent under the template optimiser (Adam, RMSProp...), if there is one.
+		/// </summary>
+		internal IGradientDescentOptimisation CreateBiasUpdater(IMatrix<float> bias) => CreateUpdater(bias, true);
+
+		IGradientDescentOptimisation CreateUpdater(IMatrix<float> weight, bool isBias)
 		{
 			var propertySet = CurrentPropertySet;
 
 			// look for the interface directly
 			var ret = propertySet.GradientDescent;
+			if (ret != null && isBias)
+				return propertySet.TemplateGradientDescentDescriptor?.Create(SimpleGradientDescent, weight, propertySet) ?? SimpleGradientDescent;
 
 			// look for a descriptor
 			if (ret == null) {
@@ -272,11 +284,12 @@ namespace BrightWire.ExecutionGraph
 			var bias = weightInit.CreateBias(outputSize);
 			var weight = weightInit.CreateWeight(inputSize, outputSize);
 
-			// get the gradient descent optimisations
+			// get the gradient descent optimisations (the bias has its own, of the same kind)
 			var optimisation = CreateWeightUpdater(weight);
+			var biasOptimisation = FeedForward.CreateBiasUpdater(this, bias);
 
 			// create the layer
-			return new FeedForward(inputSize, outputSize, bias, weight, optimisation, name);
+			return new FeedForward(inputSize, outputSize, bias, weight, optimisation, biasOptimisation, name);
 		}
 
 		/// <summary>
@@ -307,10 +320,11 @@ namespace BrightWire.ExecutionGraph
 			var bias = weightInit.CreateBias(outputSize);
 			var weight = weightInit.CreateWeight(inputSize, outputSize);
 
-			// get the gradient descent optimisations
+			// get the gradient descent optimisations (the bias has its own, of the same kind)
 			var optimisation = CreateWeightUpdater(weight);
+			var biasOptimisation = FeedForward.CreateBiasUpdater(this, bias);
 
-			return new DropConnect(Context, dropoutPercentage, inputSize, outputSize, bias, weight, optimisation, name);
+			return new DropConnect(Context, dropoutPercentage, inputSize, outputSize, bias, weight, optimisation, biasOptimisation, name);
 		}
 
 		/// <summary>

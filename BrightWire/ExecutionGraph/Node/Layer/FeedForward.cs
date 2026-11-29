@@ -8,10 +8,11 @@ namespace BrightWire.ExecutionGraph.Node.Layer
     /// Feed forward neural network
     /// https://en.wikipedia.org/wiki/Feedforward_neural_network
     /// </summary>
-    internal class FeedForward(uint inputSize, uint outputSize, IVector<float> bias, IMatrix<float> weight, IGradientDescentOptimisation updater, string? name = null)
+    internal class FeedForward(uint inputSize, uint outputSize, IVector<float> bias, IMatrix<float> weight, IGradientDescentOptimisation updater, IGradientDescentOptimisation biasUpdater, string? name = null)
         : NodeBase(name), IFeedForward
     {
         IGradientDescentOptimisation _updater = updater;
+        IGradientDescentOptimisation _biasUpdater = biasUpdater;
 
         protected class Backpropagation(FeedForward source, IMatrix<float> input) : SingleBackpropagationBase<FeedForward>(source)
         {
@@ -67,11 +68,25 @@ namespace BrightWire.ExecutionGraph.Node.Layer
             //    Debugger.Break();
         }
 
+        /// <summary>
+        /// Creates the optimiser of a bias vector: the same kind the weights get (momentum, Adam...) with its own state, sized as a 1 x n matrix
+        /// </summary>
+        internal static IGradientDescentOptimisation CreateBiasUpdater(GraphFactory factory, IVector<float> bias)
+        {
+            using var template = bias.Reshape(1, null);
+            return factory.CreateBiasUpdater(template);
+        }
+
         public void UpdateBias(IMatrix<float> delta, ILearningContext context)
         {
+            // the batch's mean error of each output, applied through the bias's own optimiser (as the weights' updates are) rather than
+            // by plain gradient descent: beside an adaptive optimiser's weight steps a plain step leaves the bias all but standing still.
+            // The optimisers work on matrices, so both the mean error and the bias go in as 1 x n views on their own memory
             using var columnSums = delta.ColumnSums();
             columnSums.MultiplyInPlace(1f / delta.RowCount);
-            Bias.AddInPlace(columnSums, 1f, context.LearningRate);
+            using var biasDelta = columnSums.Reshape(1, null);
+            using var bias = Bias.Reshape(1, null);
+            _biasUpdater.Update(bias, biasDelta, context);
         }
 
         protected IMatrix<float> FeedForwardInternal(IMatrix<float> input, IMatrix<float> weight)
@@ -122,6 +137,8 @@ namespace BrightWire.ExecutionGraph.Node.Layer
 
             // ReSharper disable once ConstantNullCoalescingCondition
             _updater ??= factory.CreateWeightUpdater(Weight);
+            // ReSharper disable once ConstantNullCoalescingCondition
+            _biasUpdater ??= CreateBiasUpdater(factory, Bias);
         }
 
         public override void WriteTo(BinaryWriter writer)
