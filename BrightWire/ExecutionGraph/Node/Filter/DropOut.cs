@@ -34,10 +34,19 @@ namespace BrightWire.ExecutionGraph.Node.Filter
                 // drop out random neurons during training
                 var lap = context.GetLinearAlgebraProvider();
                 var matrix = signal.GetMatrix();
-                Func<uint, uint, float> sample = Math<float>.IsZero(_dropOutPercentage)
-                    ? (_, _) => 1f
-                    : (_, _) => _probabilityToDrop!.Sample() == 1 ? 0f : 1f / _dropOutPercentage
-                ;
+                Func<uint, uint, float> sample;
+                if (Math<float>.IsZero(_dropOutPercentage))
+                    sample = (_, _) => 1f;
+                else if (_dropOutPercentage >= 1f) {
+                    // everything is dropped, without asking the sampler: there is no share kept to scale by (1 / 0 is infinity), and
+                    // the sampler would keep a value once in a great while (its random number, a double cast to float, can round to exactly 1)
+                    sample = (_, _) => 0f;
+                }
+                else {
+                    // kept values are scaled by 1 / (share kept), so the signal's expected size is the same with and without drop out
+                    var kept = 1f / (1f - _dropOutPercentage);
+                    sample = (_, _) => _probabilityToDrop!.Sample() == 1 ? 0f : kept;
+                }
                 var filter = lap.CreateMatrix(matrix.RowCount, matrix.ColumnCount, sample);
                 var output = matrix.PointwiseMultiply(filter);
                 return (this, signal.ReplaceWith(output), () => new Backpropagation(this, filter));
@@ -52,8 +61,10 @@ namespace BrightWire.ExecutionGraph.Node.Filter
 
         public override void ReadFrom(GraphFactory factory, BinaryReader reader)
         {
+            // the sampler is made anew for the rate read: one kept from before would go on dropping at the old rate while the kept
+            // values are scaled for the new one
             _dropOutPercentage = reader.ReadSingle();
-            _probabilityToDrop ??= factory.Context.CreateBernoulliDistribution(_dropOutPercentage);
+            _probabilityToDrop = factory.Context.CreateBernoulliDistribution(_dropOutPercentage);
         }
 
         public override void WriteTo(BinaryWriter writer)
