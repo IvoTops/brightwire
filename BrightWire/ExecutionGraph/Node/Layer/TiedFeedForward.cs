@@ -8,9 +8,11 @@ namespace BrightWire.ExecutionGraph.Node.Layer
     /// <summary>
     /// A feed forward layer with tied weights (from a previous feed forward layer)
     /// </summary>
-    internal class TiedFeedForward(IFeedForward layer, IWeightInitialisation weightInit, string? name = null)
+    internal class TiedFeedForward(IFeedForward layer, IVector<float> bias, IGradientDescentOptimisation biasUpdater, string? name = null)
         : NodeBase(name)
     {
+        IGradientDescentOptimisation _biasUpdater = biasUpdater;
+
         class Backpropagation(TiedFeedForward source, IMatrix<float> input) : SingleBackpropagationBase<TiedFeedForward>(source)
         {
             protected override IGraphData Backpropagate(IGraphData errorSignal, IGraphContext context)
@@ -32,8 +34,19 @@ namespace BrightWire.ExecutionGraph.Node.Layer
             }
         }
         IFeedForward _layer = layer;
-        IVector<float> _bias = weightInit.CreateBias(layer.InputSize);
+        IVector<float> _bias = bias;
         string _layerId = layer.Id;
+
+        protected override void DisposeInternal(bool isDisposing)
+        {
+            // the bias's optimiser was made for this layer alone (an optimiser object that layers share is never handed to a bias), so
+            // what it holds - one matrix for RMSProp, two for Adam - goes with the layer. Once only: a second Dispose finds none
+            if (isDisposing) {
+                // ReSharper disable once ConditionalAccessQualifierIsNonNullableAccordingToAPIContract
+                _biasUpdater?.Dispose();
+                _biasUpdater = null!;
+            }
+        }
 
         public override void ApplyError(NodeErrorType type, ITensor<float> delta, ILearningContext context)
         {
@@ -48,9 +61,13 @@ namespace BrightWire.ExecutionGraph.Node.Layer
 
         public void UpdateBias(IMatrix<float> delta, ILearningContext context)
         {
+            // as the feed forward layer does it: the batch's mean error of each output (the sums divided by the batch's rows, not by the
+            // number of outputs), applied through the bias's own optimiser rather than by plain gradient descent
             using var columnSums = delta.ColumnSums();
-            columnSums.MultiplyInPlace(1f / columnSums.Size);
-            _bias.AddInPlace(columnSums, 1f, context.LearningRate);
+            columnSums.MultiplyInPlace(1f / delta.RowCount);
+            using var biasDelta = columnSums.Reshape(1, null);
+            using var bias = _bias.Reshape(1, null);
+            _biasUpdater.Update(bias, biasDelta, context);
         }
 
         public override (NodeBase FromNode, IGraphData Output, Func<IBackpropagate>? BackProp) ForwardSingleStep(IGraphData signal, uint channel, IGraphContext context, NodeBase? source)
@@ -81,6 +98,10 @@ namespace BrightWire.ExecutionGraph.Node.Layer
                 _bias = bias.Create(lap);
             else
                 bias.CopyTo(_bias);
+
+            // a node made from a saved graph has no optimiser yet
+            // ReSharper disable once ConstantNullCoalescingCondition
+            _biasUpdater ??= FeedForward.CreateBiasUpdater(factory, _bias);
         }
 
         public override void OnDeserialise(IReadOnlyDictionary<string, NodeBase> graph)

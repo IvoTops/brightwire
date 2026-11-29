@@ -335,8 +335,10 @@ namespace BrightWire.ExecutionGraph
 		/// <returns></returns>
 		public NodeBase CreateTiedFeedForward(IFeedForward layer, string? name = null)
 		{
+			// the bias has its own optimiser, of the kind the layers' weights get
 			var weightInit = GetWeightInitialisation();
-			return new TiedFeedForward(layer, weightInit, name);
+			var bias = weightInit.CreateBias(layer.InputSize);
+			return new TiedFeedForward(layer, bias, FeedForward.CreateBiasUpdater(this, bias), name);
 		}
 
 		/// <summary>
