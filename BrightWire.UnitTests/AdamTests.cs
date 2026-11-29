@@ -1,0 +1,64 @@
+using System;
+using BrightData.UnitTests.Helper;
+using BrightWire.ExecutionGraph;
+using BrightWire.UnitTests.Helper;
+using AwesomeAssertions;
+using Xunit;
+
+namespace BrightWire.UnitTests
+{
+    /// <summary>
+    /// Adam's bias correction counts the optimiser's own updates. The epoch stays at 1 in every test, as it does through a first pass
+    /// over the data
+    /// </summary>
+    public class AdamTests : CpuBase
+    {
+        const float LearningRate = 0.1f;
+        readonly GraphFactory _factory;
+
+        public AdamTests()
+        {
+            _factory = new GraphFactory(_cpu);
+        }
+
+        [Fact]
+        public void ConstantGradientGivesEqualSteps()
+        {
+            _factory.CurrentPropertySet.Use(_factory.Adam());
+            using var weight = _cpu.CreateMatrix(2, 2, true);
+            using var updater = _factory.CreateWeightUpdater(weight);
+            using var gradient = _cpu.CreateMatrix(2, 2, (i, j) => (i == j ? 0.5f : -0.5f) * (j + 1));
+            var context = new MockLearningContext { LearningRate = LearningRate, CurrentEpoch = 1 };
+
+            // corrected, both averages of a constant gradient are the gradient itself: every step is the learning rate in its direction
+            const int steps = 5;
+            for (var i = 0; i < steps; i++)
+                updater.Update(weight, gradient, context);
+
+            for (uint i = 0; i < 2; i++)
+                for (uint j = 0; j < 2; j++)
+                    weight[i, j].Should().BeApproximately((i == j ? 1f : -1f) * steps * LearningRate, 1e-3f);
+        }
+
+        [Fact]
+        public void SecondStepIsCorrectedForTwoUpdates()
+        {
+            const float decay = 0.9f, decay2 = 0.99f, g1 = 1f, g2 = 3f;
+            _factory.CurrentPropertySet.Use(_factory.Adam(decay, decay2));
+            using var weight = _cpu.CreateMatrix(1, 1, true);
+            using var updater = _factory.CreateWeightUpdater(weight);
+            var context = new MockLearningContext { LearningRate = LearningRate, CurrentEpoch = 1 };
+
+            using var first = _cpu.CreateMatrix(1, 1, (_, _) => g1);
+            using var second = _cpu.CreateMatrix(1, 1, (_, _) => g2);
+            updater.Update(weight, first, context);
+            updater.Update(weight, second, context);
+
+            // the averages after two updates, each divided by 1 - decay^2
+            var m = (decay * (1 - decay) * g1 + (1 - decay) * g2) / (1 - Math.Pow(decay, 2));
+            var v = (decay2 * (1 - decay2) * g1 * g1 + (1 - decay2) * g2 * g2) / (1 - Math.Pow(decay2, 2));
+            var expected = LearningRate * (1 + m / Math.Sqrt(v));
+            weight[0, 0].Should().BeApproximately((float)expected, 1e-4f);
+        }
+    }
+}

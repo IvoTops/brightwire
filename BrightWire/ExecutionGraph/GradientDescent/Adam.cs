@@ -13,6 +13,7 @@ namespace BrightWire.ExecutionGraph.GradientDescent
     {
         float _decay2 = decay2;
         IMatrix<float> _cache2 = cache2;
+        long _step;
 
         public override void Dispose()
         {
@@ -22,7 +23,9 @@ namespace BrightWire.ExecutionGraph.GradientDescent
 
         public override void Update(IMatrix<float> source, IMatrix<float> delta, ILearningContext context)
         {
-            var t = context.CurrentEpoch;
+            // the bias correction's t counts this optimiser's own updates (one per mini batch), as its two averages do - not epochs,
+            // which stay at 1 for a whole pass over the data
+            var t = ++_step;
 
             using var deltaSquared = delta.PointwiseMultiply(delta);
             _cache.AddInPlace(delta, _decayRate, 1 - _decayRate);
@@ -43,6 +46,9 @@ namespace BrightWire.ExecutionGraph.GradientDescent
             var rows = (uint)reader.ReadInt32();
             var columns = (uint)reader.ReadInt32();
             _cache2 = factory.LinearAlgebraProvider.CreateMatrix(rows, columns, true);
+
+            // both averages start again from zero, so the update count does too
+            _step = 0;
         }
 
         public override void WriteTo(BinaryWriter writer)

@@ -22,9 +22,11 @@ namespace BrightWire.UnitTests
             table.SetTargetColumn(0);
 
             // train a vector embedding of size 2
+            // (the quadratic error: the outputs are tanh and the targets run from -1 to 1, where a cross entropy error is not defined - it
+            // jumped about and went negative, so whether any epoch counted as an improvement, and a model came back at all, was down to luck)
             var graph = _context.CreateGraphFactory();
-            var model = await graph.TrainSimpleNeuralNetwork(table, table, 
-                errorMetric: graph.ErrorMetric.CrossEntropy, 
+            var model = await graph.TrainSimpleNeuralNetwork(table, table,
+                errorMetric: graph.ErrorMetric.Quadratic,
                 learningRate: 0.01f, 
                 batchSize: 1, 
                 hiddenLayerSize: 2, 
