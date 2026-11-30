@@ -76,9 +76,8 @@ namespace BrightWire.ExecutionGraph.Node.Attention
                 using var wOT = _source._Wo.Transpose();
                 using var d_attention = d_output.Multiply(wOT);
 
-                // d_Wo = attention^T * d_output
-                using var attentionT = _attention.Transpose();
-                using var d_Wo = attentionT.Multiply(d_output);
+                // d_Wo = attention^T * d_output (the product reads attention as it lies: no transposed copy is made first)
+                using var d_Wo = _attention.TransposeThisAndMultiply(d_output);
                 learningContext.AddError(NodeErrorType.SelfAttentionO, _source, d_Wo.Clone());
 
                 // d_weights = d_attention * V^T
@@ -86,8 +85,7 @@ namespace BrightWire.ExecutionGraph.Node.Attention
                 using var d_weights = d_attention.Multiply(vT);
 
                 // d_V = weights^T * d_attention
-                using var attentionWeightsT = _attentionWeights.Transpose();
-                using var d_V = attentionWeightsT.Multiply(d_attention);
+                using var d_V = _attentionWeights.TransposeThisAndMultiply(d_attention);
                 learningContext.AddError(NodeErrorType.SelfAttentionV, _source, d_V.Clone());
 
                 // Correct Softmax Derivative:
@@ -107,8 +105,7 @@ namespace BrightWire.ExecutionGraph.Node.Attention
                 learningContext.AddError(NodeErrorType.SelfAttentionQ, _source, d_Q.Clone());
 
                 // d_K = d_scores^T * Q
-                using var d_scoresT = d_scores.Transpose();
-                using var d_K = d_scoresT.Multiply(_Q);
+                using var d_K = d_scores.TransposeThisAndMultiply(_Q);
                 learningContext.AddError(NodeErrorType.SelfAttentionK, _source, d_K.Clone());
 
                 // Upstream error: d_input = d_Q * Wq^T + d_K * Wk^T + d_V * Wv^T

@@ -84,6 +84,16 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
         public bool WantInputInExecutionResults { get; } = wantInputInExecutionResults;
 
         /// <summary>
+        /// A training option, off unless set: true lets a feed forward layer leave out the error for its own input when no node
+        /// before it back-propagates (the first layer of a network) and the batch is not sequential. That error is the batch times
+        /// the layer's whole input, the largest product of the backward pass, and nothing in the graph uses it: what the network
+        /// learns is the same. What is lost is the error at the start of the graph: <see cref="IGraphContext.Backpropagate"/> then
+        /// returns null, and <see cref="IGraphContext.ErrorSignal"/> and <see cref="Models.ExecutionResult.Error"/> stay unset. Leave it
+        /// off when those are read (the gradient of the error to the graph's input).
+        /// </summary>
+        public bool SkipInputError { get; set; }
+
+        /// <summary>
         /// Checks if execution should continue from a remaining continuation
         /// </summary>
         /// <param name="context"></param>

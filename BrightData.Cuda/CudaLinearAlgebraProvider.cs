@@ -844,7 +844,7 @@ namespace BrightData.Cuda
         {
             var ptr = segment.GetDeviceMemoryPtr();
             var ret = Provider.Allocate(size);
-            var status = CudaBlasNativeMethods.cublasScopy_v2(Provider.Blas, (int)size, ptr.DevicePointer + (offset * CudaProvider.FloatSize), (int)stride, ret.DevicePointer, 1);
+            var status = CudaBlasNativeMethods.cublasScopy_v2(Provider.Blas, (int)size, ptr.DevicePointer + DeviceMemoryBlockBase.Bytes(offset), (int)stride, ret.DevicePointer, 1);
             if (status != CuBlasStatus.Success)
                 throw new CudaBlasException(status);
             return new(ret, Provider);

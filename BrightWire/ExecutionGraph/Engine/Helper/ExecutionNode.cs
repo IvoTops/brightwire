@@ -31,6 +31,35 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
 
         public NodeBase? Node => _history?.Source;
 
+        /// <summary>
+        /// True when a node before this one (however far back) back-propagates: only then can an error this node passes back have an
+        /// effect. The graph's input nodes, and anything else that only passes its signal on, do not.
+        /// </summary>
+        public bool HasBackpropagatingAncestor
+        {
+            get
+            {
+                if (_ancestors.Count == 0)
+                    return false;
+
+                // every node before this one is looked at once: where branches split and join again, the nodes before the split are
+                // reached along every path, and following each path would double the work at every such join
+                var visited = new HashSet<ExecutionNode>();
+                var pending = new Stack<ExecutionNode>();
+                pending.Push(this);
+                while (pending.Count > 0) {
+                    foreach (var ancestor in pending.Pop()._ancestors) {
+                        if (!visited.Add(ancestor))
+                            continue;
+                        if (ancestor._history?.Backpropagation != null)
+                            return true;
+                        pending.Push(ancestor);
+                    }
+                }
+                return false;
+            }
+        }
+
         public void AddDescendant(ExecutionNode executionNode)
         {
             _descendants.Add(executionNode);

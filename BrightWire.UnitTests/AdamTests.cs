@@ -41,6 +41,41 @@ namespace BrightWire.UnitTests
         }
 
         [Fact]
+        public void AnUpdateIsItsFormulaBitForBit()
+        {
+            // 37 x 9 values (not whole vectors), three updates with different gradients, against the formula written out with a
+            // matrix of its own for every step
+            const float decay = 0.9f, decay2 = 0.99f;
+            const uint rows = 37, columns = 9;
+            _factory.CurrentPropertySet.Use(_factory.Adam(decay, decay2));
+            var random = new Random(5);
+            using var weight = _cpu.CreateMatrix(rows, columns, (_, _) => random.NextSingle() - 0.5f);
+            using var expected = weight.Clone();
+            using var updater = _factory.CreateWeightUpdater(weight);
+            var context = new MockLearningContext { LearningRate = LearningRate, CurrentEpoch = 1 };
+
+            using var average = _cpu.CreateMatrix(rows, columns, true);
+            using var averageOfSquares = _cpu.CreateMatrix(rows, columns, true);
+            for (var t = 1; t <= 3; t++) {
+                using var gradient = _cpu.CreateMatrix(rows, columns, (_, _) => 4f * random.NextSingle() - 2f);
+                updater.Update(weight, gradient, context);
+
+                using var squared = gradient.PointwiseMultiply(gradient);
+                average.AddInPlace(gradient, decay, 1 - decay);
+                averageOfSquares.AddInPlace(squared, decay2, 1 - decay2);
+                using var corrected = average.Multiply(1f / (1f - MathF.Pow(decay, t)));
+                using var correctedSquares = averageOfSquares.Multiply(1f / (1f - MathF.Pow(decay2, t)));
+                using var root = correctedSquares.Sqrt();
+                using var step = corrected.PointwiseDivide(root);
+                expected.AddInPlace(step, 1f, LearningRate);
+
+                var actualBits = Array.ConvertAll(weight.Segment.ToNewArray(), BitConverter.SingleToInt32Bits);
+                var expectedBits = Array.ConvertAll(expected.Segment.ToNewArray(), BitConverter.SingleToInt32Bits);
+                actualBits.Should().Equal(expectedBits);
+            }
+        }
+
+        [Fact]
         public void SecondStepIsCorrectedForTwoUpdates()
         {
             const float decay = 0.9f, decay2 = 0.99f, g1 = 1f, g2 = 3f;

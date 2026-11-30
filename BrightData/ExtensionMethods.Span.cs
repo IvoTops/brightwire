@@ -1303,7 +1303,65 @@ namespace BrightData
         /// <param name="segment"></param>
         /// <returns></returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static MemoryOwner<T> Relu<T>(this ReadOnlySpan<T> segment) where T : unmanaged, INumber<T> => MapParallel(segment, Relu);
+        public static MemoryOwner<T> Relu<T>(this ReadOnlySpan<T> segment) where T : unmanaged, INumber<T> => MapByZero<T, ReluSplit<T>>(segment, Relu);
+
+        /// <summary>
+        /// One of the RELU family: a value at or below zero becomes one thing, a value above zero another
+        /// </summary>
+        interface IZeroSplit<T> where T : unmanaged, INumber<T>
+        {
+            static abstract Vector<T> AtOrBelowZero(Vector<T> value);
+            static abstract Vector<T> AboveZero(Vector<T> value);
+        }
+
+        readonly struct ReluSplit<T> : IZeroSplit<T> where T : unmanaged, INumber<T>
+        {
+            public static Vector<T> AtOrBelowZero(Vector<T> value) => Vector<T>.Zero;
+            public static Vector<T> AboveZero(Vector<T> value) => value;
+        }
+
+        readonly struct ReluDerivativeSplit<T> : IZeroSplit<T> where T : unmanaged, INumber<T>
+        {
+            public static Vector<T> AtOrBelowZero(Vector<T> value) => Vector<T>.Zero;
+            public static Vector<T> AboveZero(Vector<T> value) => Vector<T>.One;
+        }
+
+        readonly struct LeakyReluSplit<T> : IZeroSplit<T> where T : unmanaged, INumber<T>
+        {
+            public static Vector<T> AtOrBelowZero(Vector<T> value) => new Vector<T>(T.CreateChecked(0.01f)) * value;
+            public static Vector<T> AboveZero(Vector<T> value) => value;
+        }
+
+        readonly struct LeakyReluDerivativeSplit<T> : IZeroSplit<T> where T : unmanaged, INumber<T>
+        {
+            public static Vector<T> AtOrBelowZero(Vector<T> value) => new Vector<T>(T.CreateChecked(0.01f));
+            public static Vector<T> AboveZero(Vector<T> value) => Vector<T>.One;
+        }
+
+        /// <summary>
+        /// A RELU family function of every value, a vector at a time on the calling thread: the functions are a comparison and a
+        /// choice, so handing a batch's worth of values to the thread pool (a delegate call a value) cost more than the work.
+        /// The same values as the scalar function gives, which is still used for the last few and where vectors are not supported.
+        /// </summary>
+        static MemoryOwner<T> MapByZero<T, TSplit>(ReadOnlySpan<T> segment, Func<T, T> scalar)
+            where T : unmanaged, INumber<T>
+            where TSplit : struct, IZeroSplit<T>
+        {
+            if (!Vector.IsHardwareAccelerated || !Vector<T>.IsSupported)
+                return MapParallel(segment, scalar);
+
+            var ret = Allocate<T>(segment.Length, false);
+            var result = ret.Span;
+            var from = MemoryMarshal.Cast<T, Vector<T>>(segment);
+            var to = MemoryMarshal.Cast<T, Vector<T>>(result);
+            for (var i = 0; i < from.Length; i++) {
+                var value = from[i];
+                to[i] = Vector.ConditionalSelect(Vector.LessThanOrEqual(value, Vector<T>.Zero), TSplit.AtOrBelowZero(value), TSplit.AboveZero(value));
+            }
+            for (var i = from.Length * Vector<T>.Count; i < segment.Length; i++)
+                result[i] = scalar(segment[i]);
+            return ret;
+        }
 
         /// <summary>
         /// Creates a new tensor segment with RELU derivative applied to each value in this tensor segment
@@ -1311,7 +1369,7 @@ namespace BrightData
         /// <param name="segment"></param>
         /// <returns></returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static MemoryOwner<T> ReluDerivative<T>(this ReadOnlySpan<T> segment) where T : unmanaged, INumber<T> => MapParallel(segment, ReluDerivative);
+        public static MemoryOwner<T> ReluDerivative<T>(this ReadOnlySpan<T> segment) where T : unmanaged, INumber<T> => MapByZero<T, ReluDerivativeSplit<T>>(segment, ReluDerivative);
 
         /// <summary>
         /// Creates a new tensor segment with Leaky RELU function applied to each value in this tensor segment
@@ -1319,7 +1377,7 @@ namespace BrightData
         /// <param name="segment"></param>
         /// <returns></returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static MemoryOwner<T> LeakyRelu<T>(this ReadOnlySpan<T> segment) where T : unmanaged, INumber<T> => MapParallel(segment, LeakyRelu);
+        public static MemoryOwner<T> LeakyRelu<T>(this ReadOnlySpan<T> segment) where T : unmanaged, INumber<T> => MapByZero<T, LeakyReluSplit<T>>(segment, LeakyRelu);
 
         /// <summary>
         /// Creates a new tensor segment with Leaky RELU derivative applied to each value in this tensor segment
@@ -1327,7 +1385,7 @@ namespace BrightData
         /// <param name="segment"></param>
         /// <returns></returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static MemoryOwner<T> LeakyReluDerivative<T>(this ReadOnlySpan<T> segment) where T : unmanaged, INumber<T> => MapParallel(segment, LeakyReluDerivative);
+        public static MemoryOwner<T> LeakyReluDerivative<T>(this ReadOnlySpan<T> segment) where T : unmanaged, INumber<T> => MapByZero<T, LeakyReluDerivativeSplit<T>>(segment, LeakyReluDerivative);
 
         /// <summary>
         /// Creates a new tensor segment with softmax function applied to each value in this tensor segment

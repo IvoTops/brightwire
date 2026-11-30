@@ -13,6 +13,7 @@ namespace Benchmarks
             //BenchmarkSum();
             //BenchmarkDot();
             //BenchmarkRunner.Run<SortedArrayBenchmarks>();
+            //BenchmarkRunner.Run<MultiplyShapeBenchmarks>(null, args);
             BenchmarkMatrixMultiply(args);
         }
 

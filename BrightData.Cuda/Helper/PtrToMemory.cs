@@ -21,7 +21,7 @@ namespace BrightData.Cuda.Helper
         public CuDevicePtr DevicePointer => _ptr.DevicePointer;
         public uint Size => _ptr.Size;
 
-        public void CopyToHost(ArraySegment<float> target) => _ptr.CopyToHost(target.Array!, 0, target.Offset, target.Count * sizeof(float));
+        public void CopyToHost(ArraySegment<float> target) => _ptr.CopyToHost(target.Array!, 0, DeviceMemoryBlockBase.Bytes(target.Offset), DeviceMemoryBlockBase.Bytes(target.Count)); // the device variable's offsets are in bytes
 
         public void Clear()
         {
@@ -30,8 +30,8 @@ namespace BrightData.Cuda.Helper
 
         public IDeviceMemoryPtr Offset(uint offsetInFloats, uint size)
         {
-            var offsetPtr = _ptr.DevicePointer.Pointer + (offsetInFloats * sizeof(float));
-            return new PtrToMemory(rootBlock, new CuDevicePtr(offsetPtr), size * sizeof(float));
+            var offsetPtr = _ptr.DevicePointer.Pointer + DeviceMemoryBlockBase.Bytes(offsetInFloats);
+            return new PtrToMemory(rootBlock, new CuDevicePtr(offsetPtr), DeviceMemoryBlockBase.Bytes(size));
         }
 
         public void CopyToDevice(float[] source)
@@ -43,17 +43,22 @@ namespace BrightData.Cuda.Helper
         {
 	        _ptr.CopyToDevice(source.DeviceVariable);
         }
-        public unsafe void CopyToDevice(ReadOnlySpan<float> span, uint offsetSource)
+        public unsafe void CopyToDevice(ReadOnlySpan<float> span, uint targetOffset)
         {
-            fixed (float* p = span)                                                                             
+            // the whole span, into this block from targetOffset on (the device variable's offsets are in bytes)
+            DeviceMemoryBlockBase.CheckSpanCopy(Size, targetOffset, span.Length);
+            if (span.IsEmpty)
+                return;
+            fixed (float* p = span)
             {
-                DeviceVariable.CopyToDevice((IntPtr)p, offsetSource, 0, (int)Size * sizeof(float));
+                DeviceVariable.CopyToDevice((IntPtr)p, 0, DeviceMemoryBlockBase.Bytes(targetOffset), DeviceMemoryBlockBase.Bytes(span.Length));
             }
         }
 
         public unsafe void CopyToDevice(float* ptr, uint sourceOffset, uint targetOffset, uint size)
         {
-            DeviceVariable.CopyToDevice((IntPtr)ptr, sourceOffset, targetOffset, (int)size * sizeof(float));
+            // offsets are in floats here and in bytes in the device variable
+            DeviceVariable.CopyToDevice((IntPtr)ptr, DeviceMemoryBlockBase.Bytes(sourceOffset), DeviceMemoryBlockBase.Bytes(targetOffset), DeviceMemoryBlockBase.Bytes(size));
         }
 
         public void CopyToHost(float[] target)

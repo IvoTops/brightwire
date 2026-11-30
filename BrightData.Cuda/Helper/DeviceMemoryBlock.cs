@@ -18,7 +18,7 @@ namespace BrightData.Cuda.Helper
 
         static CudaDeviceVariable<float> Create(uint size)
         {
-            var sizeInBytes = size * CudaProvider.FloatSize;
+            var sizeInBytes = Bytes(size);
             var ptr = new CuDevicePtr();
             var result = DriverApiNativeMethods.MemoryManagement.cuMemAlloc_v2(ref ptr, sizeInBytes);
             CudaProvider.CheckForError(result);
@@ -35,7 +35,8 @@ namespace BrightData.Cuda.Helper
         /// <inheritdoc />
         protected override void OnDispose()
         {
-            _memoryPool?.Recycle(_data.SizeInBytes, _data.DevicePointer);
+            // (ulong): a SizeT converts to uint too, and Recycle(uint, ..) would be chosen - and throw from 4 GiB on
+            _memoryPool?.Recycle((ulong)_data.SizeInBytes, _data.DevicePointer);
             _data.Dispose();
         }
     }

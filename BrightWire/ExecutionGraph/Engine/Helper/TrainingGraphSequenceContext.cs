@@ -72,6 +72,20 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
 
         public ExecutionNode GetExecutionNode(NodeBase node) => _nodeExecution[node];
 
+        /// <summary>
+        /// False when the caller asked for it (<see cref="GraphExecutionContext.SkipInputError"/>, off unless set) and the error a
+        /// node would pass back to its input cannot be used by anything in the graph, so the node need not compute it: no node
+        /// before it back-propagates (it is the first layer of a network) and the batch is not sequential (a sequential batch, or
+        /// one with continuations, hands the error at the start of the graph on as <see cref="ErrorSignal"/>).
+        /// In that case <see cref="ErrorSignal"/> is not set.
+        /// </summary>
+        public bool IsInputErrorNeeded(NodeBase node)
+        {
+            if (!ExecutionContext.SkipInputError || BatchSequence.MiniBatch.IsSequential || ExecutionContext.HasContinuations)
+                return true;
+            return !_nodeExecution.TryGetValue(node, out var executionNode) || executionNode.HasBackpropagatingAncestor;
+        }
+
         public IGraphData? Backpropagate(IGraphData? delta)
         {
             var source = _forward.LastOrDefault()?.Source;

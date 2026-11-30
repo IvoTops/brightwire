@@ -10,7 +10,7 @@ namespace BrightData.Cuda.Helper
     /// </summary>
     public class MemoryPool : IDisposable
     {
-        readonly ConcurrentDictionary<uint, ConcurrentStack<CuDevicePtr>> _memoryPool = new();
+        readonly ConcurrentDictionary<ulong, ConcurrentStack<CuDevicePtr>> _memoryPool = new();
 
         /// <inheritdoc />
         public void Dispose()
@@ -25,10 +25,10 @@ namespace BrightData.Cuda.Helper
         /// <summary>
         /// Gets a new or existing CUDA memory block
         /// </summary>
-        /// <param name="sizeInBytes"></param>
+        /// <param name="sizeInBytes">Size in bytes (64 bits: a block can be 4 GiB or more)</param>
         /// <returns></returns>
         /// <exception cref="CudaException"></exception>
-        public CuDevicePtr GetPtr(uint sizeInBytes)
+        public CuDevicePtr GetPtr(ulong sizeInBytes)
         {
             if (_memoryPool.TryGetValue(sizeInBytes, out var block) && block.TryPop(out var ret))
                 return ret;
@@ -41,12 +41,27 @@ namespace BrightData.Cuda.Helper
         }
 
         /// <summary>
+        /// Gets a new or existing CUDA memory block (the 32 bit signature kept for compiled callers: forwards to the 64 bit one)
+        /// </summary>
+        /// <param name="sizeInBytes">Size in bytes</param>
+        /// <returns></returns>
+        /// <exception cref="CudaException"></exception>
+        public CuDevicePtr GetPtr(uint sizeInBytes) => GetPtr((ulong)sizeInBytes);
+
+        /// <summary>
         /// Recycles a memory block (for reuse)
         /// </summary>
-        /// <param name="sizeInBytes"></param>
+        /// <param name="sizeInBytes">Size in bytes (64 bits: a block can be 4 GiB or more)</param>
         /// <param name="ptr"></param>
-        public void Recycle(uint sizeInBytes, CuDevicePtr ptr) => GetBlock(sizeInBytes).Push(ptr);
+        public void Recycle(ulong sizeInBytes, CuDevicePtr ptr) => GetBlock(sizeInBytes).Push(ptr);
 
-        ConcurrentStack<CuDevicePtr> GetBlock(uint sizeInBytes) => _memoryPool.AddOrUpdate(sizeInBytes, _ => new(), (_, existing) => existing);
+        /// <summary>
+        /// Recycles a memory block (the 32 bit signature kept for compiled callers: forwards to the 64 bit one)
+        /// </summary>
+        /// <param name="sizeInBytes">Size in bytes</param>
+        /// <param name="ptr"></param>
+        public void Recycle(uint sizeInBytes, CuDevicePtr ptr) => Recycle((ulong)sizeInBytes, ptr);
+
+        ConcurrentStack<CuDevicePtr> GetBlock(ulong sizeInBytes) => _memoryPool.AddOrUpdate(sizeInBytes, _ => new(), (_, existing) => existing);
     }
 }

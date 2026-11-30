@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -607,8 +607,8 @@ namespace BrightData.Cuda
                         ai = 1;
                         size = bufferSize * 2;
                         ptr = Allocate(size, stream);
-                        ptr.DeviceVariable.CopyToDevice(minBlock.DeviceVariable, 0, 0, bufferSize * FloatSize);
-                        ptr.DeviceVariable.CopyToDevice(maxBlock.DeviceVariable, 0, bufferSize * FloatSize, bufferSize * FloatSize);
+                        ptr.DeviceVariable.CopyToDevice(minBlock.DeviceVariable, 0, 0, DeviceMemoryBlockBase.Bytes(bufferSize));
+                        ptr.DeviceVariable.CopyToDevice(maxBlock.DeviceVariable, 0, DeviceMemoryBlockBase.Bytes(bufferSize), DeviceMemoryBlockBase.Bytes(bufferSize));
                     }
                     finally {
                         minBlock.Release();
@@ -1120,7 +1120,8 @@ namespace BrightData.Cuda
         {
             IDeviceMemoryPtr ret;
             if (stream is null) {
-                var devicePtr = _memoryPool.GetPtr(size * FloatSize);
+                // (ulong): a SizeT converts to uint too, and GetPtr(uint) would be chosen - and throw from 4 GiB on
+                var devicePtr = _memoryPool.GetPtr((ulong)DeviceMemoryBlockBase.Bytes(size));
                 var ptr = new CudaDeviceVariable<float>(devicePtr, false);
                 ret = new DeviceMemoryBlock(_memoryPool, ptr);
             }

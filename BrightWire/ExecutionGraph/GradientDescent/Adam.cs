@@ -34,8 +34,18 @@ namespace BrightWire.ExecutionGraph.GradientDescent
             using var mb = _cache.Multiply(1f / (1f - MathF.Pow(_decayRate, t)));
             using var vb = _cache2.Multiply(1f / (1f - MathF.Pow(_decay2, t)));
             using var vbSqrt = vb.Sqrt();
-            using var delta2 = mb.PointwiseDivide(vbSqrt);
-            _updater.Update(source, delta2, context);
+
+            // mb is this update's own and not read again: where its values are an array (the CPU providers, whose in-place divide
+            // is a true one) the quotient is written into it instead of into one more matrix. On device memory (CUDA) an in-place
+            // divide makes the quotient and copies it back, so the quotient is handed on as it is
+            if (mb.Segment.GetUnderlyingArray().Array != null) {
+                mb.PointwiseDivideInPlace(vbSqrt);
+                _updater.Update(source, mb, context);
+            }
+            else {
+                using var quotient = mb.PointwiseDivide(vbSqrt);
+                _updater.Update(source, quotient, context);
+            }
         }
 
         public override void ReadFrom(GraphFactory factory, BinaryReader reader)

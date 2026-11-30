@@ -253,6 +253,18 @@ namespace BrightData.MKL
         /// <inheritdoc />
         public override void PointwiseDivideInPlace(INumericSegment<float> target, IReadOnlyNumericSegment<float> other)
         {
+            // in place where both are one run of an array (MKL's vector functions may write their result over an input) and
+            // they do not partly overlap; otherwise into a new segment, copied back
+            var size = GetSize(target, other);
+            var (ta, to, ts) = target.GetUnderlyingArray();
+            var (oa, oo, os) = other is INumericSegment<float> o2 ? o2.GetUnderlyingArray() : (null, 0, 0);
+            if (size > 0 && ta != null && oa != null && ts == 1 && os == 1 && (!ReferenceEquals(ta, oa) || to == oo || to + size <= oo || oo + size <= to)) {
+                fixed (float* t = ta)
+                fixed (float* o = oa) {
+                    Vml.Unsafe.Div((int)size, t + to, o + oo, t + to);
+                }
+                return;
+            }
             using var temp = PointwiseDivide(target, other);
             temp.CopyTo(target);
         }

@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Diagnostics;
 using BrightData.Cuda.CudaToolkit.Types;
 using BrightData.Cuda.CudaToolkit;
@@ -157,7 +157,7 @@ namespace BrightData.Cuda
             var indices = columnIndices.ToList();
             var ret = Provider.Allocate(RowCount * (uint)indices.Count);
             foreach (var item in indices) {
-                ret.DeviceVariable.CopyToDevice(Segment.GetDeviceVariable(), item * RowCount * CudaProvider.FloatSize, offset * CudaProvider.FloatSize, RowCount * CudaProvider.FloatSize);
+                ret.DeviceVariable.CopyToDevice(Segment.GetDeviceVariable(), Helper.DeviceMemoryBlockBase.Bytes((long)item * RowCount), Helper.DeviceMemoryBlockBase.Bytes(offset), Helper.DeviceMemoryBlockBase.Bytes(RowCount));
                 offset += RowCount;
             }
             return Lap.CreateMatrix(RowCount, (uint)indices.Count, Lap.CreateCudaTensorSegment(ret));
@@ -172,9 +172,9 @@ namespace BrightData.Cuda
             foreach (var item in indices) {
                 CudaBlasNativeMethods.cublasScopy_v2(Provider.Blas,
                     n: (int)ColumnCount,
-                    x: Segment.GetDevicePointer() + (item * CudaProvider.FloatSize),
+                    x: Segment.GetDevicePointer() + Helper.DeviceMemoryBlockBase.Bytes(item),
                     incx: (int)RowCount,
-                    y: ret.DevicePointer + (offset * CudaProvider.FloatSize),
+                    y: ret.DevicePointer + Helper.DeviceMemoryBlockBase.Bytes(offset),
                     incy: indices.Count
                 ).CheckResult();
                 offset += 1;

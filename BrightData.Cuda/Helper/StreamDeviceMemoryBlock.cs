@@ -9,7 +9,7 @@ namespace BrightData.Cuda.Helper
         static CudaDeviceVariable<float> Create(CuStream stream, uint size)
         {
             var ptr = new CuDevicePtr();
-            var sizeInBytes = size * sizeof(float);
+            var sizeInBytes = Bytes(size);
             DriverApiNativeMethods.MemoryManagement.cuMemAllocAsync(ref ptr, sizeInBytes, stream).CheckResult();
             return new CudaDeviceVariable<float>(ptr, false);
         }
@@ -24,46 +24,50 @@ namespace BrightData.Cuda.Helper
         public override void CopyToDevice(float[] source)
         {
             fixed (float* ptr = &source[0]) {
-                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyHtoDAsync_v2(DevicePointer, (IntPtr)ptr, source.Length * sizeof(float), stream).CheckResult();
+                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyHtoDAsync_v2(DevicePointer, (IntPtr)ptr, Bytes(source.Length), stream).CheckResult();
             }
         }
 
         public override void CopyToDevice(IDeviceMemoryPtr source)
         {
-            DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoDAsync_v2(DevicePointer, source.DevicePointer, source.Size * sizeof(float), stream).CheckResult();
+            DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoDAsync_v2(DevicePointer, source.DevicePointer, Bytes(source.Size), stream).CheckResult();
         }
 
         public override void CopyToDevice(ReadOnlySpan<float> span, uint targetOffset = 0)
         {
+            // the span's own length: Size values would read beyond the span and write beyond this block when targetOffset > 0
+            CheckSpanCopy(Size, targetOffset, span.Length);
+            if (span.IsEmpty)
+                return;
             fixed (float* ptr = span)
             {
-                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyHtoDAsync_v2(DevicePointer + targetOffset * sizeof(float), (IntPtr)ptr, Size * sizeof(float), stream).CheckResult();
+                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyHtoDAsync_v2(DevicePointer + Bytes(targetOffset), (IntPtr)ptr, Bytes(span.Length), stream).CheckResult();
             }
         }
 
         public override void CopyToDevice(float* ptr, uint sourceOffset, uint targetOffset, uint size)
         {
-            DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyHtoDAsync_v2(DevicePointer + targetOffset * sizeof(float), (IntPtr)(ptr + sourceOffset), size * sizeof(float), stream).CheckResult();
+            DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyHtoDAsync_v2(DevicePointer + Bytes(targetOffset), (IntPtr)(ptr + sourceOffset), Bytes(size), stream).CheckResult();
         }
 
         public override void CopyToHost(float[] target)
         {
             fixed (float* ptr = &target[0]) {
-                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoHAsync_v2((IntPtr)ptr, DevicePointer, target.Length * sizeof(float), stream).CheckResult();
+                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoHAsync_v2((IntPtr)ptr, DevicePointer, Bytes(target.Length), stream).CheckResult();
             }
         }
 
         public override void CopyToHost(ArraySegment<float> target)
         {
             fixed (float* p = &target.Array![0]) {
-                var ptr = p + target.Offset * sizeof(float);
-                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoHAsync_v2((IntPtr)ptr, DevicePointer, target.Count * sizeof(float), stream).CheckResult();
+                var ptr = p + target.Offset; // p is a float*: the offset is in floats
+                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoHAsync_v2((IntPtr)ptr, DevicePointer, Bytes(target.Count), stream).CheckResult();
             }
         }
 
         public override void Clear()
         {
-            DriverApiNativeMethods.MemsetAsync.cuMemsetD8Async(DevicePointer, 0, Size * sizeof(float), stream).CheckResult();
+            DriverApiNativeMethods.MemsetAsync.cuMemsetD8Async(DevicePointer, 0, Bytes(Size), stream).CheckResult();
             //if (Size % 2 == 0)
             //    DriverAPINativeMethods.MemsetAsync.cuMemsetD32Async(DevicePointer, 0, Size / 2, _stream).CheckResult();
             //else

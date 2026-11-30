@@ -26,8 +26,10 @@ namespace BrightWire.ExecutionGraph.Node.Layer
             {
                 var es = errorSignal.GetMatrix();
 
-                // work out the next error signal
-                var ret = es.TransposeAndMultiply(_source.Weight);
+                // work out the next error signal - unless the caller set SkipInputError and nothing can use it (the first layer of a
+                // network: nothing before it back-propagates). That product is the batch times the layer's whole input
+                var isErrorNeeded = context is not Engine.Helper.TrainingGraphSequenceContext training || training.IsInputErrorNeeded(_source);
+                var ret = isErrorNeeded ? es.TransposeAndMultiply(_source.Weight) : null;
 
                 // calculate the update to the weights
                 var weightUpdate = input.TransposeThisAndMultiply(es);
@@ -37,7 +39,7 @@ namespace BrightWire.ExecutionGraph.Node.Layer
                 learningContext.AddError(NodeErrorType.Bias, _source, es);
                 learningContext.AddError(NodeErrorType.Weight, _source, weightUpdate);
 
-                return errorSignal.ReplaceWith(ret);
+                return ret is null ? ExecutionGraph.Helper.GraphData.Null : errorSignal.ReplaceWith(ret);
             }
         }
 
@@ -159,20 +161,26 @@ namespace BrightWire.ExecutionGraph.Node.Layer
 
         public override void ReadFrom(GraphFactory factory, BinaryReader reader)
         {
+            // everything is read before anything changes
             var lap = factory.LinearAlgebraProvider;
-            InputSize = (uint)reader.ReadInt32();
-            OutputSize = (uint)reader.ReadInt32();
-
-            // read the bias parameters
+            var inputSize = (uint)reader.ReadInt32();
+            var outputSize = (uint)reader.ReadInt32();
             var bias = factory.Context.LoadReadOnlyVectorFrom(reader);
+            var weight = factory.Context.ReadMatrixFrom(reader);
+
+            // read into an existing layer (LoadParameters): a checkpoint of other shapes is refused and the layer stays as it was
+            // ReSharper disable once ConditionIsAlwaysTrueOrFalse
+            if (Weight != null && (inputSize != InputSize || outputSize != OutputSize || bias.Size != Bias.Size || weight.RowCount != Weight.RowCount || weight.ColumnCount != Weight.ColumnCount))
+                throw new ArgumentException($"The checkpoint's feed forward layer is {inputSize} -> {outputSize} (weight {weight.RowCount} x {weight.ColumnCount}, bias {bias.Size}), this layer {InputSize} -> {OutputSize} (weight {Weight.RowCount} x {Weight.ColumnCount}, bias {Bias.Size}): nothing was loaded");
+            InputSize = inputSize;
+            OutputSize = outputSize;
+
             // ReSharper disable once ConditionIsAlwaysTrueOrFalse
             if (Bias == null)
                 Bias = bias.Create(lap);
             else
                 bias.CopyTo(Bias);
 
-            // read the weight parameters
-            var weight = factory.Context.ReadMatrixFrom(reader);
             // ReSharper disable once ConditionIsAlwaysTrueOrFalse
             if (Weight == null)
                 Weight = weight.Create(lap);

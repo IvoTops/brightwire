@@ -132,8 +132,80 @@ namespace BrightData.LinearAlgebra
         /// <inheritdoc />
         public virtual IMatrix<T> Transpose()
         {
-            var (buffer, rowCount, columnCount) = ReadOnlySegment.ApplyReadOnlySpan(x => x.Transpose(RowCount, ColumnCount));
-            return new MutableMatrix<T, LAP>(new ArrayPoolTensorSegment<T>(buffer), rowCount, columnCount, Lap);
+            if (typeof(T) == typeof(float) && Avx.IsSupported && TotalSize > 0)
+                return TransposeFloat();
+
+            // through the provider, so the transpose is the provider's own kind of matrix (and keeps its multiply, its thread limit...)
+            var (buffer, rowCount, columnCount) = ReadOnlySegment.ApplyReadOnlySpan(x => {
+                CheckShape(x.Length, RowCount, ColumnCount);
+                return x.Transpose(RowCount, ColumnCount);
+            });
+            return Lap.CreateMatrix(rowCount, columnCount, new ArrayPoolTensorSegment<T>(buffer));
+        }
+
+        /// <summary>
+        /// The number of values of a rows x columns shape, worked out in 64 bits. <see cref="TotalSize"/> is the 32 bit product of
+        /// the two counts, which wraps round for a large shape - to a small number that a short segment seems to satisfy, or to
+        /// zero, which looks like an empty matrix. A shape with more values than a span can hold is refused.
+        /// </summary>
+        static int SizeOf(uint rows, uint columns)
+        {
+            var size = (ulong)rows * columns;
+            if (size > int.MaxValue)
+                throw new ArgumentException($"A {rows} x {columns} matrix has more values than a span can hold");
+            return (int)size;
+        }
+
+        /// <summary>
+        /// Refuses memory that holds fewer values than a matrix's shape says, and gives the shape's number of values. A matrix is
+        /// made from a shape and a segment that nothing compares, and the transpose and the products work on pointers by the
+        /// shape alone: they must not read past the end of the segment.
+        /// </summary>
+        static int CheckShape(int available, uint rows, uint columns)
+        {
+            var needed = SizeOf(rows, columns);
+            if (available < needed)
+                throw new ArgumentException($"A {rows} x {columns} matrix was given a segment of {available} values");
+            return needed;
+        }
+
+        /// <summary>Values from which a transpose is spread over the thread pool (below it one thread is done before a hand-off pays)</summary>
+        const uint MinimumSizeForParallelTranspose = 1 << 19;
+
+        /// <summary>
+        /// The transpose of a float matrix with CopyRows (8 x 8 values at a time, with shuffles) instead of the value by value
+        /// routine, 64 rows a task when the matrix is large
+        /// </summary>
+        unsafe IMatrix<T> TransposeFloat()
+        {
+            const int RowsPerTask = 64;
+            int rows = (int)RowCount, columns = (int)ColumnCount;
+            var temp = SpanOwner<T>.Empty;
+            var span = Segment.GetSpan(ref temp, out var wasTempUsed);
+            try {
+                var size = CheckShape(span.Length, RowCount, ColumnCount);
+                var buffer = MemoryOwner<T>.Allocate(size);
+                fixed (T* from = span)
+                fixed (T* to = buffer.Span) {
+                    float* source = (float*)from, target = (float*)to;
+                    var tasks = (rows + RowsPerTask - 1) / RowsPerTask;
+                    if (tasks > 1 && size >= MinimumSizeForParallelTranspose) {
+                        Parallel.For(0, tasks, task => {
+                            var first = task * RowsPerTask;
+                            CopyRows(source + first, rows, Math.Min(RowsPerTask, rows - first), columns, target + (long)first * columns);
+                        });
+                    }
+                    else
+                        CopyRows(source, rows, rows, columns, target);
+                }
+
+                // through the provider, so the transpose is the provider's own kind of matrix
+                return Lap.CreateMatrix(ColumnCount, RowCount, new ArrayPoolTensorSegment<T>(buffer));
+            }
+            finally {
+                if (wasTempUsed)
+                    temp.Dispose();
+            }
         }
 
         IReadOnlyMatrix<T> IReadOnlyMatrix<T>.Transpose()
@@ -153,13 +225,88 @@ namespace BrightData.LinearAlgebra
         /// <inheritdoc />
         public virtual IVector<T> RowSums()
         {
+            // rows made contiguous 64 at a time (8 x 8 values at a time, with shuffles), each then summed by the same Sum as before:
+            // instead of a wrapper object and a value by value copy for every row
+            if (typeof(T) == typeof(float) && Avx.IsSupported && HasEveryValueOfItsShape(out var size) && size > 0)
+                return RowSumsFloat();
+
             var rows = this.AllRowsAsReadOnly(false);
             return Lap.CreateVector(RowCount, i => rows[i].Sum());
+        }
+
+        /// <summary>
+        /// The sum of every row of a float matrix: a block of rows is copied into a buffer where each row is contiguous, and summed
+        /// there by the Sum that summed the row before - the same additions in the same order
+        /// </summary>
+        unsafe IVector<T> RowSumsFloat()
+        {
+            const int RowsPerBlock = 64;
+            int rows = (int)RowCount, columns = (int)ColumnCount;
+
+            // the buffer's rows an odd number of cache lines (16 values) apart: at an even number - a row length that is a multiple
+            // of 4 KB above all - the rows that are written together fall into the same few places of the cache and push each other out
+            const int ColumnsPerPass = 16;
+            var stride = (columns + 15) & ~15;
+            if ((stride & 16) == 0)
+                stride += 16;
+            var temp = SpanOwner<T>.Empty;
+            var span = Segment.GetSpan(ref temp, out var wasTempUsed);
+            var buffer = System.Buffers.ArrayPool<T>.Shared.Rent(Math.Min(rows, RowsPerBlock) * stride);
+            try {
+                CheckShape(span.Length, RowCount, ColumnCount);
+                var sums = MemoryOwner<T>.Allocate(rows);
+                var sumsSpan = sums.Span;
+                fixed (T* from = span)
+                fixed (T* packed = buffer) {
+                    for (var first = 0; first < rows; first += RowsPerBlock) {
+                        var count = Math.Min(RowsPerBlock, rows - first);
+
+                        // 16 columns a pass: the block's part of them (a cache line a column for every 16 rows) stays in the nearest
+                        // cache while its rows are copied, however many columns the matrix has
+                        for (var k = 0; k < columns; k += ColumnsPerPass)
+                            CopyRows((float*)from + (long)k * rows + first, rows, count, Math.Min(ColumnsPerPass, columns - k), (float*)packed + k, stride);
+                        for (var i = 0; i < count; i++)
+                            sumsSpan[first + i] = new ReadOnlySpan<T>(packed + (long)i * stride, columns).Sum();
+                    }
+                }
+                return Lap.CreateVector(new ArrayPoolTensorSegment<T>(sums));
+            }
+            finally {
+                System.Buffers.ArrayPool<T>.Shared.Return(buffer);
+                if (wasTempUsed)
+                    temp.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// True when the segment holds every value the shape says (the shape's size worked out in 64 bits, which the 32 bit
+        /// TotalSize is not for a large shape): only then may a route read the matrix through one span over its values
+        /// </summary>
+        bool HasEveryValueOfItsShape(out int size)
+        {
+            var needed = (ulong)RowCount * ColumnCount;
+            size = needed <= int.MaxValue ? (int)needed : 0;
+            return needed <= int.MaxValue && needed <= Segment.Size;
         }
 
         /// <inheritdoc />
         public virtual IVector<T> ColumnSums()
         {
+            // a column is contiguous: one span over the matrix and the same Sum over each column's part of it, instead of a wrapper
+            // object for every column
+            if (HasEveryValueOfItsShape(out var size)) {
+                int rows = (int)RowCount, columnCount = (int)ColumnCount;
+                var sums = ReadOnlySegment.ApplyReadOnlySpan(data => {
+                    var ret = MemoryOwner<T>.Allocate(columnCount);
+                    var values = data.Slice(0, size);
+                    var span = ret.Span;
+                    for (var j = 0; j < columnCount; j++)
+                        span[j] = values.Slice(j * rows, rows).Sum();
+                    return ret;
+                });
+                return Lap.CreateVector(new ArrayPoolTensorSegment<T>(sums));
+            }
+
             var columns = this.AllColumnsAsReadOnly(false);
             return Lap.CreateVector(ColumnCount, i => columns[i].Sum());
         }
@@ -178,9 +325,52 @@ namespace BrightData.LinearAlgebra
             if (ColumnCount != other.RowCount)
                 throw new ArgumentException("Matrix sizes do not agree");
 
+            if (typeof(T) == typeof(float) && Avx2.IsSupported && Fma.IsSupported) {
+                // a column times a row: every column of the result is this column scaled by one value of the row
+                if (ColumnCount == 1 && RowCount > 0 && other.ColumnCount > 0)
+                    return OuterProduct(Lap, this, other);
+
+                // a batch of rows on the AVX2 kernel: its rows are made contiguous a block at a time inside the multiply's own
+                // parallel tasks, instead of transposing the whole matrix on this thread first. The same sums in the same order.
+                if (IsBlockwiseRowsFaster(RowCount, ColumnCount, other.ColumnCount))
+                    return MultiplyWithThisAsStored(Lap, this, other);
+            }
+
             // transpose so that we can get contiguous vectors
             using var transposedThis = Transpose();
             return MultiplyWithThisTransposed(Lap, transposedThis, other);
+        }
+
+        /// <summary>
+        /// Rows from which Multiply may turn its left matrix block by block inside the parallel tasks. Below it there are too few
+        /// blocks of rows to keep every thread busy, and the whole (small) matrix is transposed first as before.
+        /// </summary>
+        const uint MinimumRowsForBlockwiseRows = 256;
+
+        /// <summary>Values of the left matrix (rows x shared dimension) from which transposing it first costs enough to be worth avoiding</summary>
+        const ulong MinimumLeftSizeForBlockwiseRows = 1 << 15;
+
+        /// <summary>
+        /// Columns of the result up to which the blockwise route pays: it splits the work by rows only, so every task runs over
+        /// the whole right matrix and writes into every column of the result. For a wider result the tiles of the other route,
+        /// split by rows and by columns, keep more of both in the cache.
+        /// </summary>
+        const uint MaximumColumnsForBlockwiseRows = 2048;
+
+        /// <summary>
+        /// Whether a rows x shared matrix times a shared x columns matrix is faster with the left matrix's rows made contiguous
+        /// block by block inside the tasks (MultiplyWithThisAsStored) than with the whole left matrix transposed first. The limits
+        /// are measured (bwmul, about 250 shapes on 32 threads): the blockwise route was faster, by up to four times, inside them
+        /// and within a few percent or slower outside - a narrow shared dimension leaves no transpose worth saving, and a result
+        /// of few values is not split across threads at all.
+        /// </summary>
+        static bool IsBlockwiseRowsFaster(uint rows, uint shared, uint columns)
+        {
+            return rows >= MinimumRowsForBlockwiseRows
+                && (ulong)rows * shared >= MinimumLeftSizeForBlockwiseRows
+                && (ulong)rows * columns >= Consts.MinimumSizeForParallel
+                && columns <= MaximumColumnsForBlockwiseRows
+            ;
         }
 
         /// <inheritdoc />
@@ -515,16 +705,110 @@ namespace BrightData.LinearAlgebra
         public virtual IMatrix<T> GetNewMatrixFromColumns(IEnumerable<uint> columnIndices) => Lap.CreateMatrixFromColumns(columnIndices.Select(GetColumn).ToArray());
 
         /// <inheritdoc />
-        public virtual void AddToEachRow(IReadOnlyNumericSegment<T> segment) => MapIndexedInPlace((_, k, v) => v + segment[k]);
+        public virtual void AddToEachRow(IReadOnlyNumericSegment<T> segment)
+        {
+            if (!TryForEachColumn(segment, ColumnCount, static (column, values, j) => {
+                var value = new Vector<T>(values[j]);
+                var vectors = MemoryMarshal.Cast<T, Vector<T>>(column);
+                for (var i = 0; i < vectors.Length; i++)
+                    vectors[i] += value;
+                for (var i = vectors.Length * Vector<T>.Count; i < column.Length; i++)
+                    column[i] += values[j];
+            }))
+                MapIndexedInPlace((_, k, v) => v + segment[k]);
+        }
 
         /// <inheritdoc />
-        public virtual void AddToEachColumn(IReadOnlyNumericSegment<T> segment) => MapIndexedInPlace((j, _, v) => v + segment[j]);
+        public virtual void AddToEachColumn(IReadOnlyNumericSegment<T> segment)
+        {
+            if (!TryForEachColumn(segment, RowCount, static (column, values, _) => {
+                var vectors = MemoryMarshal.Cast<T, Vector<T>>(column);
+                var other = MemoryMarshal.Cast<T, Vector<T>>(values);
+                for (var i = 0; i < vectors.Length; i++)
+                    vectors[i] += other[i];
+                for (var i = vectors.Length * Vector<T>.Count; i < column.Length; i++)
+                    column[i] += values[i];
+            }))
+                MapIndexedInPlace((j, _, v) => v + segment[j]);
+        }
 
         /// <inheritdoc />
-        public virtual void MultiplyEachRowWith(IReadOnlyNumericSegment<T> segment) => MapIndexedInPlace((_, k, v) => v * segment[k]);
+        public virtual void MultiplyEachRowWith(IReadOnlyNumericSegment<T> segment)
+        {
+            if (!TryForEachColumn(segment, ColumnCount, static (column, values, j) => {
+                var value = new Vector<T>(values[j]);
+                var vectors = MemoryMarshal.Cast<T, Vector<T>>(column);
+                for (var i = 0; i < vectors.Length; i++)
+                    vectors[i] *= value;
+                for (var i = vectors.Length * Vector<T>.Count; i < column.Length; i++)
+                    column[i] *= values[j];
+            }))
+                MapIndexedInPlace((_, k, v) => v * segment[k]);
+        }
 
         /// <inheritdoc />
-        public virtual void MultiplyEachColumnWith(IReadOnlyNumericSegment<T> segment) => MapIndexedInPlace((j, _, v) => v * segment[j]);
+        public virtual void MultiplyEachColumnWith(IReadOnlyNumericSegment<T> segment)
+        {
+            if (!TryForEachColumn(segment, RowCount, static (column, values, _) => {
+                var vectors = MemoryMarshal.Cast<T, Vector<T>>(column);
+                var other = MemoryMarshal.Cast<T, Vector<T>>(values);
+                for (var i = 0; i < vectors.Length; i++)
+                    vectors[i] *= other[i];
+                for (var i = vectors.Length * Vector<T>.Count; i < column.Length; i++)
+                    column[i] *= values[i];
+            }))
+                MapIndexedInPlace((j, _, v) => v * segment[j]);
+        }
+
+        /// <summary>Changes one column of the matrix in place, with the values of a segment and the column's index</summary>
+        delegate void ColumnAction(Span<T> column, ReadOnlySpan<T> values, int columnIndex);
+
+        /// <summary>
+        /// Runs the action over every column of this matrix in place, on the calling thread: a column is contiguous, so the action
+        /// is a plain vector loop - instead of a delegate call a value (with a division to find its row and column) spread over the
+        /// thread pool. False, with nothing done, when the matrix's memory is not contiguous, the segment is shorter than expected
+        /// or vectors are not supported: the caller then takes the general route.
+        /// </summary>
+        bool TryForEachColumn(IReadOnlyNumericSegment<T> segment, uint expectedSize, ColumnAction action)
+        {
+            var (array, offset, stride) = Segment.GetUnderlyingArray();
+            if (array is null || stride != 1 || segment.Size < expectedSize || !Vector.IsHardwareAccelerated || !Vector<T>.IsSupported)
+                return false;
+
+            // a segment with fewer values than the matrix's shape says (the shape's size worked out in 64 bits: the 32 bit TotalSize
+            // wraps round for a large shape): the general route deals with it as before, changing the segment's own values only.
+            // Measured against the segment's size, not its array's: a pooled array is longer than the segment that was asked for
+            var size = (ulong)RowCount * ColumnCount;
+            if (size > int.MaxValue || size > Segment.Size || (ulong)array.Length < offset + size)
+                return false;
+
+            var temp = SpanOwner<T>.Empty;
+            var wasTempUsed = false;
+            T[]? copy = null;
+            try {
+                ReadOnlySpan<T> values = segment.GetSpan(ref temp, out wasTempUsed).Slice(0, (int)expectedSize);
+                var data = new Span<T>(array, (int)offset, (int)size);
+
+                // values that lie in the matrix's own memory (one of its columns, say) are copied first, so every column is changed
+                // with the values as they were - as it was when the result was built apart from the matrix and copied in at the end
+                if (values.Overlaps(data)) {
+                    copy = System.Buffers.ArrayPool<T>.Shared.Rent(values.Length);
+                    values.CopyTo(copy);
+                    values = copy.AsSpan(0, values.Length);
+                }
+
+                var rows = (int)RowCount;
+                for (int j = 0, columns = (int)ColumnCount; j < columns; j++)
+                    action(data.Slice(j * rows, rows), values, j);
+            }
+            finally {
+                if (copy != null)
+                    System.Buffers.ArrayPool<T>.Shared.Return(copy);
+                if (wasTempUsed)
+                    temp.Dispose();
+            }
+            return true;
+        }
 
         /// <inheritdoc />
         public virtual void SubtractRowVector(IReadOnlyNumericSegment<T> rowVector)
@@ -578,12 +862,16 @@ namespace BrightData.LinearAlgebra
 
             var rowCount = transposedThis.ColumnCount;
             var columnCount = other.ColumnCount;
-            var ret = lap.CreateMatrix(rowCount, columnCount, false);
 
             SpanOwner<T> matrixTemp = SpanOwner<T>.Empty, otherTemp = SpanOwner<T>.Empty;
             var matrixSpan = transposedThis.Segment.GetSpan(ref matrixTemp, out var wasMatrixTempUsed);
             var otherSpan = other.Segment.GetSpan(ref otherTemp, out var wasOtherTempUsed);
             try {
+                // every size from its two counts, in 64 bits: the result's too, which would be made too small if its size wrapped round
+                CheckShape(matrixSpan.Length, transposedThis.RowCount, transposedThis.ColumnCount);
+                CheckShape(otherSpan.Length, other.RowCount, other.ColumnCount);
+                SizeOf(rowCount, columnCount);
+                var ret = lap.CreateMatrix(rowCount, columnCount, false);
                 var retSpan = ret.Segment.Contiguous!.ReadOnlySpan;
                 fixed (T* matrixPtr = matrixSpan)
                 fixed (T* otherPtr = otherSpan)
@@ -593,6 +881,7 @@ namespace BrightData.LinearAlgebra
                     else
                         MatrixMultiplyTiled3(matrixPtr, otherPtr, lda, rowCount, columnCount, retPtr);
                 }
+                return ret;
             }
             finally {
                 if (wasMatrixTempUsed)
@@ -600,8 +889,112 @@ namespace BrightData.LinearAlgebra
                 if (wasOtherTempUsed)
                     otherTemp.Dispose();
             }
+        }
 
-            return ret;
+        /// <summary>Values of the result from which an outer product is spread over the thread pool</summary>
+        const int MinimumSizeForParallelOuterProduct = 1 << 17;
+
+        /// <summary>
+        /// column * row for float matrices (rows x 1 times 1 x columns): value (i, j) of the result is column[i] * row[j]. Written
+        /// straight into each column of the result, a vector at a time, instead of packing rows and summing dot products of one
+        /// term. Bit for bit what the multiply kernel gives: there every value is its one product added to a sum that starts at
+        /// zero, so a product of minus zero comes out as plus zero - and here zero is added to every product for the same reason.
+        /// </summary>
+        static unsafe IMatrix<T> OuterProduct(LinearAlgebraProvider<T> lap, IMatrix<T> column, IMatrix<T> row)
+        {
+            var rowCount = column.RowCount;
+            var columnCount = row.ColumnCount;
+
+            SpanOwner<T> columnTemp = SpanOwner<T>.Empty, rowTemp = SpanOwner<T>.Empty;
+            var columnSpan = column.Segment.GetSpan(ref columnTemp, out var wasColumnTempUsed);
+            var rowSpan = row.Segment.GetSpan(ref rowTemp, out var wasRowTempUsed);
+            try {
+                CheckShape(columnSpan.Length, rowCount, column.ColumnCount);
+                CheckShape(rowSpan.Length, row.RowCount, columnCount);
+                SizeOf(rowCount, columnCount);
+                var ret = lap.CreateMatrix(rowCount, columnCount, false);
+                var retSpan = ret.Segment.Contiguous!.ReadOnlySpan;
+                fixed (T* columnPtr = columnSpan)
+                fixed (T* rowPtr = rowSpan)
+                fixed (T* retPtr = retSpan) {
+                    OuterProductFloat((float*)columnPtr, (float*)rowPtr, (int)rowCount, (int)columnCount, (float*)retPtr);
+                }
+                return ret;
+            }
+            finally {
+                if (wasColumnTempUsed)
+                    columnTemp.Dispose();
+                if (wasRowTempUsed)
+                    rowTemp.Dispose();
+            }
+        }
+
+        /// <summary>ret (M x N, a column after another): ret[j * M + i] = a[i] * b[j] + 0, whole columns a task when the result is large</summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        static unsafe void OuterProductFloat(float* a, float* b, int M, int N, float* ret)
+        {
+            // about 128 KB of the result a task: its columns are contiguous, so no two tasks write to the same cache line
+            var columnsPerTask = Math.Max(1, (1 << 15) / M);
+            var tasks = (N + columnsPerTask - 1) / columnsPerTask;
+            if (tasks > 1 && (long)M * N >= MinimumSizeForParallelOuterProduct) {
+                Parallel.For(0, tasks, task => {
+                    var first = task * columnsPerTask;
+                    OuterProductColumns(a, b, M, first, Math.Min(N, first + columnsPerTask), ret);
+                });
+            }
+            else
+                OuterProductColumns(a, b, M, 0, N, ret);
+        }
+
+        /// <summary>Columns first .. last - 1 of the outer product</summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        static unsafe void OuterProductColumns(float* a, float* b, int M, int first, int last, float* ret)
+        {
+            var zero = Vector256<float>.Zero;
+            for (var j = first; j < last; j++) {
+                var value = b[j];
+                var scale = Vector256.Create(value);
+                var to = ret + (long)j * M;
+                var i = 0;
+                for (; i <= M - 8; i += 8)
+                    Avx.Store(to + i, Avx.Add(Avx.Multiply(Avx.LoadVector256(a + i), scale), zero));
+                for (; i < M; i++)
+                    to[i] = a[i] * value + 0f;
+            }
+        }
+
+        /// <summary>
+        /// this * other for float matrices on the AVX2 kernel, with this as stored (column-major): see MatrixMultiplyFloatFromColumns
+        /// </summary>
+        static unsafe IMatrix<T> MultiplyWithThisAsStored(LinearAlgebraProvider<T> lap, IMatrix<T> matrix, IMatrix<T> other)
+        {
+            var rowCount = matrix.RowCount;
+            var size = (int)matrix.ColumnCount;
+            var columnCount = other.ColumnCount;
+
+            SpanOwner<T> matrixTemp = SpanOwner<T>.Empty, otherTemp = SpanOwner<T>.Empty;
+            var matrixSpan = matrix.Segment.GetSpan(ref matrixTemp, out var wasMatrixTempUsed);
+            var otherSpan = other.Segment.GetSpan(ref otherTemp, out var wasOtherTempUsed);
+            try {
+                // every size from its two counts, in 64 bits: the result's too, which would be made too small if its size wrapped round
+                CheckShape(matrixSpan.Length, matrix.RowCount, matrix.ColumnCount);
+                CheckShape(otherSpan.Length, other.RowCount, other.ColumnCount);
+                SizeOf(rowCount, columnCount);
+                var ret = lap.CreateMatrix(rowCount, columnCount, false);
+                var retSpan = ret.Segment.Contiguous!.ReadOnlySpan;
+                fixed (T* matrixPtr = matrixSpan)
+                fixed (T* otherPtr = otherSpan)
+                fixed (T* retPtr = retSpan) {
+                    MatrixMultiplyFloatFromColumns((float*)matrixPtr, (float*)otherPtr, size, (int)rowCount, (int)columnCount, (float*)retPtr);
+                }
+                return ret;
+            }
+            finally {
+                if (wasMatrixTempUsed)
+                    matrixTemp.Dispose();
+                if (wasOtherTempUsed)
+                    otherTemp.Dispose();
+            }
         }
 
         /// <summary>
@@ -829,19 +1222,139 @@ namespace BrightData.LinearAlgebra
                 Parallel.For(0, totalTasks, task => {
                     var jb = task / iBlocks;
                     var ib = task - jb * iBlocks;
-                    ProcessBlock(a, b, ret, K, M, N, ib * I_BLOCK, jb * J_BLOCK);
+                    MatrixMultiplyFloatBlock(a, b, ret, K, M, N, ib * I_BLOCK, Math.Min(ib * I_BLOCK + I_BLOCK, M), jb * J_BLOCK);
                 });
             }
             else {
                 for (var jb = 0; jb < jBlocks; jb++)
                     for (var ib = 0; ib < iBlocks; ib++)
-                        ProcessBlock(a, b, ret, K, M, N, ib * I_BLOCK, jb * J_BLOCK);
+                        MatrixMultiplyFloatBlock(a, b, ret, K, M, N, ib * I_BLOCK, Math.Min(ib * I_BLOCK + I_BLOCK, M), jb * J_BLOCK);
+            }
+        }
+
+        /// <summary>
+        /// The same product as MatrixMultiplyFloat for an a that is still column-major (M x K, value (i, k) at a[k * M + i]).
+        /// Each parallel task takes a block of rows, copies those rows into a small buffer where they are contiguous (8 x 8 values
+        /// at a time, with shuffles) and runs the same kernel over all columns of the result. Every value of the result is summed
+        /// exactly as MatrixMultiplyFloat sums it on the transposed matrix.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        static unsafe void MatrixMultiplyFloatFromColumns(float* a, float* b, int K, int M, int N, float* ret)
+        {
+            const int J_BLOCK = 32;
+
+            // rows a task: a multiple of 4 (the kernel's tiles start at multiples of 4), about two tasks a processor, 8 to 64
+            var rowsPerTask = Math.Clamp((M / (2 * Environment.ProcessorCount) + 3) & ~3, 8, 64);
+            var tasks = (M + rowsPerTask - 1) / rowsPerTask;
+            var jBlocks = (N + J_BLOCK - 1) / J_BLOCK;
+
+            void Rows(int task)
+            {
+                var i0 = task * rowsPerTask;
+                var iEnd = Math.Min(i0 + rowsPerTask, M);
+                var rows = iEnd - i0;
+                var buffer = System.Buffers.ArrayPool<float>.Shared.Rent(rows * K);
+                try {
+                    fixed (float* packed = buffer) {
+                        CopyRows(a + i0, M, rows, K, packed);
+
+                        // the kernel indexes a by absolute row: the buffer's row 0 is row i0
+                        var rowsBase = packed - (long)i0 * K;
+                        for (var jb = 0; jb < jBlocks; jb++)
+                            MatrixMultiplyFloatBlock(rowsBase, b, ret, K, M, N, i0, iEnd, jb * J_BLOCK);
+                    }
+                }
+                finally {
+                    System.Buffers.ArrayPool<float>.Shared.Return(buffer);
+                }
             }
 
-            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            static unsafe void ProcessBlock(float* a, float* b, float* ret, int K, int M, int N, int i0, int j0)
+            if (tasks > 1 && (long)M * N >= Consts.MinimumSizeForParallel)
+                Parallel.For(0, tasks, Rows);
+            else {
+                for (var task = 0; task < tasks; task++)
+                    Rows(task);
+            }
+        }
+
+        /// <summary>
+        /// Copies rows x K values of a column-major matrix (columns ld apart, starting at source) into target row by row:
+        /// target[r * K + k] = source[k * ld + r]
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static unsafe void CopyRows(float* source, int ld, int rows, int K, float* target) => CopyRows(source, ld, rows, K, target, K);
+
+        /// <summary>
+        /// Copies rows x K values of a column-major matrix (columns ld apart, starting at source) into target row by row, the
+        /// target's rows S values apart (S at least K): target[r * S + k] = source[k * ld + r]
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        static unsafe void CopyRows(float* source, int ld, int rows, int K, float* target, int S)
+        {
+            var r = 0;
+            for (; r <= rows - 8; r += 8) {
+                var k = 0;
+                for (; k <= K - 8; k += 8) {
+                    // 8 values of 8 columns, transposed into 8 values of 8 rows
+                    var from = source + (long)k * ld + r;
+                    var c0 = Avx.LoadVector256(from);
+                    var c1 = Avx.LoadVector256(from + ld);
+                    var c2 = Avx.LoadVector256(from + 2L * ld);
+                    var c3 = Avx.LoadVector256(from + 3L * ld);
+                    var c4 = Avx.LoadVector256(from + 4L * ld);
+                    var c5 = Avx.LoadVector256(from + 5L * ld);
+                    var c6 = Avx.LoadVector256(from + 6L * ld);
+                    var c7 = Avx.LoadVector256(from + 7L * ld);
+
+                    var t0 = Avx.UnpackLow(c0, c1);
+                    var t1 = Avx.UnpackHigh(c0, c1);
+                    var t2 = Avx.UnpackLow(c2, c3);
+                    var t3 = Avx.UnpackHigh(c2, c3);
+                    var t4 = Avx.UnpackLow(c4, c5);
+                    var t5 = Avx.UnpackHigh(c4, c5);
+                    var t6 = Avx.UnpackLow(c6, c7);
+                    var t7 = Avx.UnpackHigh(c6, c7);
+
+                    var u0 = Avx.Shuffle(t0, t2, 0x44);
+                    var u1 = Avx.Shuffle(t0, t2, 0xEE);
+                    var u2 = Avx.Shuffle(t1, t3, 0x44);
+                    var u3 = Avx.Shuffle(t1, t3, 0xEE);
+                    var u4 = Avx.Shuffle(t4, t6, 0x44);
+                    var u5 = Avx.Shuffle(t4, t6, 0xEE);
+                    var u6 = Avx.Shuffle(t5, t7, 0x44);
+                    var u7 = Avx.Shuffle(t5, t7, 0xEE);
+
+                    var to = target + (long)r * S + k;
+                    Avx.Store(to, Avx.Permute2x128(u0, u4, 0x20));
+                    Avx.Store(to + S, Avx.Permute2x128(u1, u5, 0x20));
+                    Avx.Store(to + 2L * S, Avx.Permute2x128(u2, u6, 0x20));
+                    Avx.Store(to + 3L * S, Avx.Permute2x128(u3, u7, 0x20));
+                    Avx.Store(to + 4L * S, Avx.Permute2x128(u0, u4, 0x31));
+                    Avx.Store(to + 5L * S, Avx.Permute2x128(u1, u5, 0x31));
+                    Avx.Store(to + 6L * S, Avx.Permute2x128(u2, u6, 0x31));
+                    Avx.Store(to + 7L * S, Avx.Permute2x128(u3, u7, 0x31));
+                }
+                for (; k < K; k++) {
+                    var from = source + (long)k * ld + r;
+                    for (var i = 0; i < 8; i++)
+                        target[(long)(r + i) * S + k] = from[i];
+                }
+            }
+            for (; r < rows; r++) {
+                var to = target + (long)r * S;
+                for (var k = 0; k < K; k++)
+                    to[k] = source[(long)k * ld + r];
+            }
+        }
+
+        /// <summary>
+        /// Rows i0 .. iEnd - 1 and the columns of the block of 32 that starts at j0, of the product MatrixMultiplyFloat describes
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        static unsafe void MatrixMultiplyFloatBlock(float* a, float* b, float* ret, int K, int M, int N, int i0, int iEnd, int j0)
+        {
             {
-                var iEnd = Math.Min(i0 + I_BLOCK, M);
+                const int J_BLOCK = 32;
                 var jEnd = Math.Min(j0 + J_BLOCK, N);
 
                 for (var i = i0; i < iEnd; i += 4) {
