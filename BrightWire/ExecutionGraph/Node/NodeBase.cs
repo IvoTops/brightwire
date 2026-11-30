@@ -86,6 +86,24 @@ namespace BrightWire.ExecutionGraph.Node
         public string? Name => _name;
 
         /// <summary>
+        /// The node this node is a part of (not wired into the graph), if any: stopping the owner's updates stops this node's too
+        /// </summary>
+        internal NodeBase? Owner { get; private set; }
+
+        /// <summary>
+        /// Gives a node that is a part of another node (not wired into the graph) its id, name and owner - also a part made from a
+        /// saved graph, which is created without running a constructor
+        /// </summary>
+        internal void SetIdentity(string id, string? name, NodeBase owner)
+        {
+            _id = id;
+            _name = name;
+            Owner = owner;
+            // ReSharper disable once NullCoalescingConditionIsAlwaysNotNullAccordingToAPIContract
+            _output ??= [];
+        }
+
+        /// <summary>
         /// The list of outgoing wires along which the output signal will be sent
         /// </summary>
         public virtual List<WireToNode> Output => _output;

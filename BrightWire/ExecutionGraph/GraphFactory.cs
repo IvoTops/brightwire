@@ -488,6 +488,51 @@ namespace BrightWire.ExecutionGraph
 		}
 
 		/// <summary>
+		/// Creates a node that performs layer normalisation: each row of the signal brought to mean 0 and deviation 1 over its own
+		/// values, then a trained gain and bias for each column (https://arxiv.org/abs/1607.06450)
+		/// </summary>
+		/// <param name="inputSize">Number of incoming connections</param>
+		/// <param name="epsilon">Added to a row's variance before the square root</param>
+		/// <param name="name">Optional name to give the node</param>
+		/// <returns>A node that is an <see cref="ILayerNormalisation"/></returns>
+		public NodeBase CreateLayerNormalisation(uint inputSize, float epsilon = 1e-5f, string? name = null)
+		{
+			return new Node.Transformer.LayerNormalisation(this, inputSize, epsilon, name);
+		}
+
+		/// <summary>
+		/// Creates a multi-head self-attention layer over the ROWS of the signal (https://arxiv.org/abs/1706.03762): the rows of a
+		/// mini batch are the tokens that attend to each other. Size in = size out.
+		/// </summary>
+		/// <param name="size">Number of incoming (and outgoing) connections: a multiple of <paramref name="heads"/></param>
+		/// <param name="heads">Number of attention heads</param>
+		/// <param name="uniformAttention">True to have every row attend to all rows alike (each head's result is the mean of the rows' values: an ablation)</param>
+		/// <param name="zeroOutput">True to start the output projection as zeros (the layer then starts by adding nothing)</param>
+		/// <param name="name">Optional name to give the node</param>
+		/// <returns>A node that is an <see cref="IMultiHeadSelfAttention"/></returns>
+		public NodeBase CreateMultiHeadSelfAttention(uint size, uint heads, bool uniformAttention = false, bool zeroOutput = false, string? name = null)
+		{
+			return new Node.Transformer.MultiHeadSelfAttention(this, size, heads, uniformAttention, zeroOutput, name);
+		}
+
+		/// <summary>
+		/// Creates a transformer encoder block over the ROWS of the signal: x + attention(normalise(x)), then
+		/// y + output(relu(hidden(normalise(y)))), with drop out on each half's result while training. Size in = size out.
+		/// </summary>
+		/// <param name="size">Number of incoming (and outgoing) connections: a multiple of <paramref name="heads"/></param>
+		/// <param name="heads">Number of attention heads</param>
+		/// <param name="hiddenSize">Size of the feed forward half's hidden layer</param>
+		/// <param name="dropOut">Share of each half's result to drop while training (0..1)</param>
+		/// <param name="uniformAttention">True to have every row attend to all rows alike (an ablation)</param>
+		/// <param name="zeroOutput">True to start both halves' last layers as zeros (the block then starts by passing its input on unchanged)</param>
+		/// <param name="name">Optional name to give the node</param>
+		/// <returns>A node that is an <see cref="ITransformerEncoder"/></returns>
+		public NodeBase CreateTransformerEncoder(uint size, uint heads, uint hiddenSize, float dropOut = 0f, bool uniformAttention = false, bool zeroOutput = false, string? name = null)
+		{
+			return new Node.Transformer.TransformerEncoder(this, size, heads, hiddenSize, dropOut, uniformAttention, zeroOutput, name);
+		}
+
+		/// <summary>
 		/// Creates a GRU recurrent layer
 		/// </summary>
 		/// <param name="inputSize">Number of incoming connections</param>

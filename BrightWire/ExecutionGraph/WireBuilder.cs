@@ -502,6 +502,48 @@ namespace BrightWire.ExecutionGraph
         }
 
         /// <summary>
+        /// Adds layer normalisation: each row brought to mean 0 and deviation 1 over its own values, then a trained gain and bias
+        /// for each column
+        /// </summary>
+        /// <param name="epsilon">Added to a row's variance before the square root</param>
+        /// <param name="name">Optional name to give the node</param>
+        public WireBuilder AddLayerNormalisation(float epsilon = 1e-5f, string? name = null)
+        {
+            SetNode(_factory.CreateLayerNormalisation(CurrentSize, epsilon, name));
+            return this;
+        }
+
+        /// <summary>
+        /// Adds multi-head self-attention over the rows of the signal (the rows of a mini batch are the tokens that attend to each
+        /// other). The size stays as it is and must be a multiple of the number of heads.
+        /// </summary>
+        /// <param name="heads">Number of attention heads</param>
+        /// <param name="uniformAttention">True to have every row attend to all rows alike (an ablation)</param>
+        /// <param name="zeroOutput">True to start the output projection as zeros</param>
+        /// <param name="name">Optional name to give the node</param>
+        public WireBuilder AddMultiHeadSelfAttention(uint heads, bool uniformAttention = false, bool zeroOutput = false, string? name = null)
+        {
+            SetNode(_factory.CreateMultiHeadSelfAttention(CurrentSize, heads, uniformAttention, zeroOutput, name));
+            return this;
+        }
+
+        /// <summary>
+        /// Adds a transformer encoder block over the rows of the signal: self-attention and a feed forward half, each around a skip
+        /// connection with layer normalisation first. The size stays as it is, so blocks can follow each other.
+        /// </summary>
+        /// <param name="heads">Number of attention heads</param>
+        /// <param name="hiddenSize">Size of the feed forward half's hidden layer</param>
+        /// <param name="dropOut">Share of each half's result to drop while training (0..1)</param>
+        /// <param name="uniformAttention">True to have every row attend to all rows alike (an ablation)</param>
+        /// <param name="zeroOutput">True to start both halves' last layers as zeros (the block then starts by passing its input on unchanged)</param>
+        /// <param name="name">Optional name to give the node</param>
+        public WireBuilder AddTransformerEncoder(uint heads, uint hiddenSize, float dropOut = 0f, bool uniformAttention = false, bool zeroOutput = false, string? name = null)
+        {
+            SetNode(_factory.CreateTransformerEncoder(CurrentSize, heads, hiddenSize, dropOut, uniformAttention, zeroOutput, name));
+            return this;
+        }
+
+        /// <summary>
         /// Concatenates the named memory slot with the input signal
         /// </summary>
         /// <param name="slotName">Memory slot name</param>

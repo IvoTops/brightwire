@@ -51,8 +51,19 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
 
         public void AddError(NodeErrorType errorType, NodeBase fromNode, ITensor<float> error)
         {
-            if (!_updatesDisabled.Contains(fromNode))
+            if (!AreUpdatesDisabled(fromNode))
                 _nodeError.Add(new NodeError(fromNode, errorType, error));
+        }
+
+        // a part of another node (the transformer nodes' layers) is frozen with the node it is a part of: checked when the error
+        // comes in, so a part the node makes later (a checkpoint read into it) is held too
+        bool AreUpdatesDisabled(NodeBase node)
+        {
+            for (NodeBase? next = node; next != null; next = next.Owner) {
+                if (_updatesDisabled.Contains(next))
+                    return true;
+            }
+            return false;
         }
 
         public void ApplyUpdates()
@@ -126,6 +137,7 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
 
         public void EnableNodeUpdates(NodeBase node, bool enableUpdates)
         {
+            // a node's parts follow it through their Owner (AddError)
             if (enableUpdates)
                 _updatesDisabled.Remove(node);
             else

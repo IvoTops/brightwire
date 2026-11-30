@@ -1,11 +1,11 @@
-using System;
+﻿using System;
 using BrightData.Cuda.CudaToolkit;
 using BrightData.Cuda.CudaToolkit.Types;
 using Xunit;
 
 namespace BrightData.UnitTests.Helper
 {
-    sealed class CudaFactAttribute : FactAttribute
+    public sealed class CudaFactAttribute : FactAttribute
     {
         static readonly Lazy<string?> SkipReason = new(GetSkipReason);
 
