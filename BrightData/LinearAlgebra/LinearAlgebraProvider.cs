@@ -185,7 +185,7 @@ namespace BrightData.LinearAlgebra
         /// </summary>
         /// <param name="data"></param>
         /// <returns></returns>
-        public virtual IVector<T> CreateVector(IReadOnlyNumericSegment<T> data) => new MutableVector<T, LinearAlgebraProvider<T>>(Clone(data), this);
+        public virtual IVector<T> CreateVector(IReadOnlyNumericSegment<T> data) => CreateVector(Clone(data));
 
         /// <summary>
         /// Creates a vector
@@ -279,7 +279,7 @@ namespace BrightData.LinearAlgebra
         /// <param name="columnCount">Number of columns</param>
         /// <param name="data">Tensor segment</param>
         /// <returns></returns>
-        public virtual IMatrix<T> CreateMatrix(uint rowCount, uint columnCount, IReadOnlyNumericSegment<T> data) => new MutableMatrix<T, LinearAlgebraProvider<T>>(Clone(data), rowCount, columnCount, this);
+        public virtual IMatrix<T> CreateMatrix(uint rowCount, uint columnCount, IReadOnlyNumericSegment<T> data) => CreateMatrix(rowCount, columnCount, Clone(data));
 
         /// <summary>
         /// Creates a matrix
@@ -526,7 +526,7 @@ namespace BrightData.LinearAlgebra
         /// <param name="columnCount">Columns in each matrix</param>
         /// <param name="data">Tensor segment</param>
         /// <returns></returns>
-        public virtual ITensor3D<T> CreateTensor3D(uint depth, uint rowCount, uint columnCount, IReadOnlyNumericSegment<T> data) => new MutableTensor3D<T, LinearAlgebraProvider<T>>(Clone(data), depth, rowCount, columnCount, this);
+        public virtual ITensor3D<T> CreateTensor3D(uint depth, uint rowCount, uint columnCount, IReadOnlyNumericSegment<T> data) => CreateTensor3D(depth, rowCount, columnCount, Clone(data));
 
         /// <summary>
         /// Creates a 3D tensor
@@ -649,7 +649,7 @@ namespace BrightData.LinearAlgebra
         /// <param name="columnCount">Number of columns in each matrix</param>
         /// <param name="data">Tensor segment</param>
         /// <returns></returns>
-        public virtual ITensor4D<T> CreateTensor4D(uint count, uint depth, uint rowCount, uint columnCount, IReadOnlyNumericSegment<T> data) => new MutableTensor4D<T, LinearAlgebraProvider<T>>(Clone(data), count, depth, rowCount, columnCount, this);
+        public virtual ITensor4D<T> CreateTensor4D(uint count, uint depth, uint rowCount, uint columnCount, IReadOnlyNumericSegment<T> data) => CreateTensor4D(count, depth, rowCount, columnCount, Clone(data));
 
         /// <summary>
         /// Creates a 4D tensor

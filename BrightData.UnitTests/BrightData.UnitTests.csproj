@@ -27,6 +27,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\BrightData.Avx512\BrightData.Avx512.csproj" />
     <ProjectReference Include="..\BrightData.Cuda\BrightData.Cuda.csproj" />
     <ProjectReference Include="..\BrightData.MKL\BrightData.MKL.csproj" />
     <ProjectReference Include="..\BrightData.Parquet\BrightData.Parquet.csproj" />

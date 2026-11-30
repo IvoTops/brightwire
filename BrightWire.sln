@@ -31,6 +31,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "BrightData.Parquet", "Brigh
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BrightData.DataFrame", "BrightData.DataFrame\BrightData.DataFrame.csproj", "{5BDD0A56-711F-466D-9425-7481D20D0DE0}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "BrightData.Avx512", "BrightData.Avx512\BrightData.Avx512.csproj", "{892300C6-70FC-44E8-8309-98775DB454A6}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -81,6 +83,10 @@ Global
 		{5BDD0A56-711F-466D-9425-7481D20D0DE0}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{5BDD0A56-711F-466D-9425-7481D20D0DE0}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{5BDD0A56-711F-466D-9425-7481D20D0DE0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{892300C6-70FC-44E8-8309-98775DB454A6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{892300C6-70FC-44E8-8309-98775DB454A6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{892300C6-70FC-44E8-8309-98775DB454A6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{892300C6-70FC-44E8-8309-98775DB454A6}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

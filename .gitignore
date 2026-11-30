@@ -69,5 +69,7 @@
 /BrightData.Parquet/obj
 /BrightData.DataFrame/obj
 /BrightData.DataFrame/bin
+/BrightData.Avx512/obj
+/BrightData.Avx512/bin
 .aider*
 /.idea/.idea.BrightWire/.idea

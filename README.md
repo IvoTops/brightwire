@@ -46,6 +46,10 @@ Install-Package BrightData.MKL
 ```
 then install the MKL.NET nuget installation for your OS, for example `Install-Package MKL.NET.win-x64`
 
+### AVX-512
+On a CPU with the AVX-512 instruction set, the BrightData.Avx512 project adds a linear algebra provider on 512 bit vectors: `context.UseAvx512()`
+(`Avx512LinearAlgebraProvider.IsSupported` tells whether the machine can run it). It needs no native library.
+
 ### CUDA
 To add CUDA support use:
 
