@@ -86,6 +86,20 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
             return !_nodeExecution.TryGetValue(node, out var executionNode) || executionNode.HasBackpropagatingAncestor;
         }
 
+        /// <summary>
+        /// <see cref="IsInputErrorNeeded"/> for a node that is in its forward step - not yet in the history itself - told by the
+        /// node its signal came from: the error of the node's input will be asked for unless the caller set
+        /// <see cref="GraphExecutionContext.SkipInputError"/> and neither that node nor anything before it back-propagates.
+        /// A node may lay out its forward pass by this (the answer its backward step then gets from
+        /// <see cref="IsInputErrorNeeded"/> is the one that counts).
+        /// </summary>
+        public bool IsInputErrorNeededAfter(NodeBase? previous)
+        {
+            if (!ExecutionContext.SkipInputError || BatchSequence.MiniBatch.IsSequential || ExecutionContext.HasContinuations)
+                return true;
+            return previous == null || !_nodeExecution.TryGetValue(previous, out var executionNode) || executionNode.Backpropagates || executionNode.HasBackpropagatingAncestor;
+        }
+
         public IGraphData? Backpropagate(IGraphData? delta)
         {
             var source = _forward.LastOrDefault()?.Source;

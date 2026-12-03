@@ -386,5 +386,50 @@ namespace BrightWire.ExecutionGraph.Node
         {
             throw new NotImplementedException();
         }
+
+        /// <summary>
+        /// The squared length of the gradient that an error handed to the learning context stands for, as a sum over the batch's
+        /// rows (gradient norm clipping: <see cref="ILearningContext.GradientClippingNorm"/>). The error is that gradient unless the
+        /// node says otherwise - a layer that hands over the rows' error signal for its bias answers for the columns' sums
+        /// </summary>
+        /// <param name="type">Error type</param>
+        /// <param name="error">The error as it will be given to <see cref="ApplyError"/></param>
+        public virtual double GradientSquaredNorm(NodeErrorType type, ITensor<float> error)
+        {
+            double norm = error.L2Norm();
+            if (double.IsFinite(norm))
+                return norm * norm;
+            // the provider's length is a float: its squares pass float's largest value for any value over ~1.8e19, a finite gradient
+            // that would then go unclipped. Measured again with doubles (a gradient that is not finite stays so)
+            var squares = 0.0;
+            foreach (var value in error.Segment.ToNewArray())
+                squares += (double)value * value;
+            return squares;
+        }
+
+        /// <summary>
+        /// The squared length of a bias gradient handed over as the rows' error signal (rows x outputs): of its columns' sums
+        /// </summary>
+        protected static double ColumnSumsSquaredNorm(ITensor<float> error)
+        {
+            var matrix = (IMatrix<float>)error;
+            using (var sums = matrix.ColumnSums()) {
+                double norm = sums.L2Norm();
+                if (double.IsFinite(norm))
+                    return norm * norm;
+            }
+            // past float's range (the sums or their squares): the sums and their squares again with doubles, the matrix column by
+            // column (its values lie a column after another)
+            var values = matrix.Segment.ToNewArray();
+            var rows = (int)matrix.RowCount;
+            var squares = 0.0;
+            for (var j = 0; j < (int)matrix.ColumnCount; j++) {
+                var sum = 0.0;
+                for (var i = 0; i < rows; i++)
+                    sum += values[j * rows + i];
+                squares += sum * sum;
+            }
+            return squares;
+        }
     }
 }

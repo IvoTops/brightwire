@@ -70,6 +70,9 @@ namespace BrightWire.ExecutionGraph.Node.Layer
                 throw new NotImplementedException();
         }
 
+        // the bias's error is handed over as the rows' error signal: its gradient is the columns' sums (UpdateBias)
+        public override double GradientSquaredNorm(NodeErrorType type, ITensor<float> error) => type == NodeErrorType.Bias ? ColumnSumsSquaredNorm(error) : base.GradientSquaredNorm(type, error);
+
         public void UpdateWeights(IMatrix<float> delta, ILearningContext context)
         {
             _updater.Update(Weight, delta, context);

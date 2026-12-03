@@ -449,8 +449,8 @@ namespace BrightData
             var size = (uint)vectors.Count;
             var lap = compareTo.LinearAlgebraProvider;
             var ret = lap.CreateVector(size, false);
-            if (size >= Consts.MinimumSizeForParallel) {
-                Parallel.For(0, size, ind => {
+            if (size >= Consts.MinimumSizeForParallel && lap.MaxDegreeOfParallelism > 1) {
+                Parallel.For(0, size, lap.ParallelOptions, ind => {
                     lap.BindThread();
                     ret[ind] = FindDistance(compareTo, vectors[(int)ind], distanceMetric);
                 });

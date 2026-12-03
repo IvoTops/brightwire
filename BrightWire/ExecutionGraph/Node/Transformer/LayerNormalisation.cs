@@ -24,6 +24,8 @@ namespace BrightWire.ExecutionGraph.Node.Transformer
         IMatrix<float> _gain, _bias;
         IGradientDescentOptimisation _gainUpdater, _biasUpdater;
         IDisposable[] _ownedOptimisers = [];
+        // the rows the bias's last error was the mean of (GradientSquaredNorm)
+        uint _biasRows;
 
         /// <summary>
         /// What a forward pass keeps for its backward pass: the rows as normalised (before gain and bias) and 1 / deviation of each row
@@ -168,6 +170,7 @@ namespace BrightWire.ExecutionGraph.Node.Transformer
             TransformerMath.Store(biasError.Segment, biasCopy);
 
             if (learningContext != null) {
+                _biasRows = (uint)n;
                 learningContext.AddError(NodeErrorType.Weight, this, gainError);
                 learningContext.AddError(NodeErrorType.Bias, this, biasError);
             }
@@ -176,6 +179,14 @@ namespace BrightWire.ExecutionGraph.Node.Transformer
                 biasError.Dispose();
             }
             return ret;
+        }
+
+        // gradient norm clipping measures a gradient as a sum over the rows (and then divides by the batch's rows). The gain's error
+        // is that sum; the bias's is the rows' MEAN (Backward), so its length is the rows times the mean's
+        public override double GradientSquaredNorm(NodeErrorType type, ITensor<float> error)
+        {
+            var ret = base.GradientSquaredNorm(type, error);
+            return type == NodeErrorType.Bias ? ret * _biasRows * _biasRows : ret;
         }
 
         public override void ApplyError(NodeErrorType type, ITensor<float> delta, ILearningContext context)

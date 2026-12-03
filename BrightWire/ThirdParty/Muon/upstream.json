@@ -1,0 +1,20 @@
+{
+  "repository": "https://github.com/KellerJordan/Muon",
+  "revision": "f98f1cacc0263b04290753e32be8d498c1efc806",
+  "source": "https://github.com/KellerJordan/Muon/blob/f98f1cacc0263b04290753e32be8d498c1efc806/muon.py",
+  "reference_class": "SingleDeviceMuonWithAuxAdam",
+  "license": "MIT",
+  "adaptation": "Native C# port for BrightWire; no Python or PyTorch dependency",
+  "differences": [
+    "Uses existing FP32 linear algebra providers rather than casting the Newton-Schulz iteration to BF16.",
+    "Native shared weights are input-by-output, so the upstream output/input aspect correction uses native columns/rows.",
+    "Adds BrightWire's positive descent directions rather than subtracting PyTorch gradients; existing loss reduction is unchanged.",
+    "Missing gradients are skipped, preserving BrightWire freezing semantics; upstream supplies zero gradients.",
+    "Rejects non-finite gradients and prepares all updates before committing parameters or moments.",
+    "Native role-based parameter registration, independent group rates, schedule multiplier and versioned checkpoint format.",
+    "A tall matrix (rows > columns) is iterated on its own side, X + X(b XᵀX + c (XᵀX)²), the transpose of upstream's iteration on Xᵀ: no transposes are made.",
+    "The element-wise steps (momentum, Nesterov blend, AdamW moments and values, decay) run in FP32 on AVX-512 / AVX2 vectors, the same operations in the same order on every path.",
+    "Plain feed forward layers are mapped too: hidden weights on Muon, the output layer (no trainable node after it) and every bias on auxiliary AdamW; a bias gradient is the column sums of BrightWire's rows' error signal.",
+    "Defaults are upstream's: Muon lr 0.02, momentum 0.95, decay 0; auxiliary Adam lr 3e-4, betas (0.9, 0.95), eps 1e-10, decay 0."
+  ]
+}

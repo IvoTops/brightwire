@@ -2,7 +2,9 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.IO;
 using BrightData;
+using BrightWire.ExecutionGraph.GradientDescent;
 using BrightWire.ExecutionGraph.Node;
 
 namespace BrightWire.ExecutionGraph.Engine.Helper
@@ -46,6 +48,19 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
 	    public float LearningRate { get; set; }
 	    //public float BatchLearningRate => LearningRate / BatchSize;
         public uint BatchSize { get; set; }
+        public float GradientClippingNorm { get; set; }
+        public float LastGradientNorm { get; private set; }
+        public uint ClippedBatchCount { get; private set; }
+        internal TabMOptimizer? TabMOptimizer { get; set; }
+        bool _isEpochActive;
+        uint _epochBefore;
+        float _learningRateBefore;
+
+        /// <summary>
+        /// The rows of the batch whose updates are applied next, told by the training engine (the configured <see cref="BatchSize"/>
+        /// is only the largest a batch can be). 0 = not told: the errors' length is then taken as it is, a sum over the rows
+        /// </summary>
+        internal uint BatchRows { get; set; }
         public long EpochMilliseconds => _timer.ElapsedMilliseconds;
 	    public double EpochSeconds => EpochMilliseconds / 1000.0;
 
@@ -57,7 +72,7 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
 
         // a part of another node (the transformer nodes' layers) is frozen with the node it is a part of: checked when the error
         // comes in, so a part the node makes later (a checkpoint read into it) is held too
-        bool AreUpdatesDisabled(NodeBase node)
+        internal bool AreUpdatesDisabled(NodeBase node)
         {
             for (NodeBase? next = node; next != null; next = next.Owner) {
                 if (_updatesDisabled.Contains(next))
@@ -70,22 +85,83 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
         {
             if(_deferredBackpropagation.Any())
                 BackpropagateThroughTime(null);
+
+            if (TabMOptimizer != null) {
+                var updates = new List<(NodeBase Node, NodeErrorType Type, ITensor<float> Error)>();
+                try {
+                    foreach (var group in _nodeError.GroupBy(d => (d.Node, d.ErrorType)))
+                        updates.Add((group.Key.Node, group.Key.ErrorType, group.Count() > 1 ? group.Select(d => d.Error).Average(false) : group.Single().Error));
+                    TabMOptimizer.ValidateUpdates(updates);
+                    if (GradientClippingNorm > 0f)
+                        ClipGradient(updates);
+                    TabMOptimizer.ApplyUpdates(updates);
+                }
+                finally {
+                    // the errors handed over and the means made of them, each once (also when the step was refused)
+                    var disposed = new HashSet<ITensor<float>>(ReferenceEqualityComparer.Instance);
+                    foreach (var (_, _, error) in updates)
+                        if (disposed.Add(error)) error.Dispose();
+                    foreach (var item in _nodeError)
+                        if (disposed.Add(item.Error)) item.Error.Dispose();
+                    _nodeError.Clear();
+                }
+                return;
+            }
             
             // group on each node and updated combination and apply average error if multiple errors are defined
-            foreach(var group in _nodeError.GroupBy(d => (d.Node, d.ErrorType))) {
-                if(group.Count() > 1) {
-                    using var averageError = group.Select(d => d.Error).Average(false);
-                    group.Key.Node.ApplyError(group.Key.ErrorType, averageError, this);
-                }else {
-                    using var error = group.Single().Error;
-                    group.Key.Node.ApplyError(group.Key.ErrorType, error, this);
+            if (GradientClippingNorm > 0f) {
+                // the whole batch's gradient is judged before any of it is applied, so the errors are gathered first
+                var updates = new List<(NodeBase Node, NodeErrorType Type, ITensor<float> Error)>();
+                foreach (var group in _nodeError.GroupBy(d => (d.Node, d.ErrorType)))
+                    updates.Add((group.Key.Node, group.Key.ErrorType, group.Count() > 1 ? group.Select(d => d.Error).Average(false) : group.Single().Error));
+                ClipGradient(updates);
+                foreach (var (node, type, tensor) in updates) {
+                    using var error = tensor;
+                    node.ApplyError(type, error, this);
+                }
+            }
+            else {
+                foreach(var group in _nodeError.GroupBy(d => (d.Node, d.ErrorType))) {
+                    if(group.Count() > 1) {
+                        using var averageError = group.Select(d => d.Error).Average(false);
+                        group.Key.Node.ApplyError(group.Key.ErrorType, averageError, this);
+                    }else {
+                        using var error = group.Single().Error;
+                        group.Key.Node.ApplyError(group.Key.ErrorType, error, this);
+                    }
                 }
             }
             _nodeError.Clear();
         }
 
+        // Gradient norm clipping (GradientClippingNorm), as PyTorch's clip_grad_norm_: the length of all the batch's gradients
+        // together - each node says what gradient its error stands for (NodeBase.GradientSquaredNorm) - over the batch's rows;
+        // beyond the limit every error is multiplied by limit / (length + 1e-6). A length that is not a number is left alone
+        void ClipGradient(List<(NodeBase Node, NodeErrorType Type, ITensor<float> Error)> updates)
+        {
+            double squares = 0;
+            foreach (var (node, type, error) in updates)
+                squares += node.GradientSquaredNorm(type, error);
+            var norm = Math.Sqrt(squares) / Math.Max(1u, BatchRows);
+            LastGradientNorm = (float)norm;
+            var coefficient = GradientClippingNorm / (norm + 1e-6);
+            if (!(coefficient < 1.0) || !double.IsFinite(norm))
+                return;
+            ++ClippedBatchCount;
+            // a tensor handed over for two updates is one gradient's memory: shortened once
+            var shortened = new HashSet<ITensor<float>>(ReferenceEqualityComparer.Instance);
+            foreach (var (_, _, error) in updates) {
+                if (shortened.Add(error))
+                    error.MultiplyInPlace((float)coefficient);
+            }
+        }
+
         public void StartEpoch()
         {
+            // what AbortEpoch puts back: taken before anything of the epoch runs, so a BeforeEpochStarts that throws is undone too
+            _epochBefore = CurrentEpoch;
+            _learningRateBefore = LearningRate;
+            _isEpochActive = true;
             BeforeEpochStarts?.Invoke(this);
             if (_learningRateSchedule.TryGetValue(++CurrentEpoch, out var newLearningRate)) {
                 LearningRate = newLearningRate;
@@ -93,6 +169,7 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
             }
 
             RowCount = 0;
+            ClippedBatchCount = 0;
             _timer.Restart();
             _nodeError.Clear();
         }
@@ -102,6 +179,57 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
             AfterEpochEnds?.Invoke(this);
             _timer.Stop();
             RowCount = 0;
+            _isEpochActive = false;
+        }
+
+        /// <summary>
+        /// Ends an epoch that was broken off by an exception (a refused optimiser step, a cancel inside a batch): the errors and the
+        /// deferred backward steps it left are dropped, the epoch count and the learning rate are put back as they were before it
+        /// started (the next epoch is this one again), and the context is between epochs - so an optimiser checkpoint can be saved
+        /// or loaded. The batches applied before the one that broke it stay applied. AfterEpochEnds is not raised: the epoch did not end
+        /// </summary>
+        internal void AbortEpoch()
+        {
+            CurrentEpoch = _epochBefore;
+            LearningRate = _learningRateBefore;
+            var disposed = new HashSet<ITensor<float>>(ReferenceEqualityComparer.Instance);
+            foreach (var item in _nodeError)
+                if (disposed.Add(item.Error)) item.Error.Dispose();
+            _nodeError.Clear();
+            _deferredBackpropagation.Clear();
+            _timer.Stop();
+            RowCount = 0;
+            BatchRows = 0;
+            _isEpochActive = false;
+        }
+
+        internal void EnsureOptimizerBoundary()
+        {
+            if (_isEpochActive || _nodeError.Count != 0 || _deferredBackpropagation.Count != 0)
+                throw new InvalidOperationException("Configure or save/load the optimiser between completed epochs, with no pending gradients");
+        }
+
+        internal TabMOptimizer.TrainingState CaptureOptimizerTrainingState()
+            => new(CurrentEpoch, LearningRate, BatchSize, GradientClippingNorm, new(_learningRateSchedule));
+
+        internal static void ValidateOptimizerTrainingState(TabMOptimizer.TrainingState state)
+        {
+            if (!float.IsFinite(state.LearningRate) || state.LearningRate < 0 || state.BatchSize == 0 ||
+                !float.IsFinite(state.ClippingNorm) || state.ClippingNorm < 0 || state.Schedule == null || state.Schedule.Values.Any(v => !float.IsFinite(v) || v < 0))
+                throw new InvalidDataException("Invalid learning schedule in optimiser checkpoint");
+        }
+
+        internal void RestoreOptimizerTrainingState(TabMOptimizer.TrainingState state)
+        {
+            CurrentEpoch = state.Epoch;
+            LearningRate = state.LearningRate;
+            BatchSize = state.BatchSize;
+            GradientClippingNorm = state.ClippingNorm;
+            _learningRateSchedule.Clear();
+            foreach (var (epoch, rate) in state.Schedule) _learningRateSchedule.Add(epoch, rate);
+            LastGradientNorm = 0;
+            ClippedBatchCount = 0;
+            BatchRows = 0;
         }
 
         public void SetRowCount(uint rowCount)

@@ -27,16 +27,6 @@ namespace BrightData.Avx512
         /// <inheritdoc />
         public override string ProviderName => "avx512";
 
-        /// <summary>
-        /// The most threads one operation uses (the larger operations only; small ones stay on the calling thread). 1 keeps everything
-        /// on the calling thread. Results do not depend on it.
-        /// </summary>
-        public int MaxDegreeOfParallelism
-        {
-            get;
-            set => field = Math.Max(1, value);
-        } = Environment.ProcessorCount;
-
         /// <inheritdoc />
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.NonPublicConstructors)]
         public override Type VectorType { get; } = typeof(Avx512Vector);

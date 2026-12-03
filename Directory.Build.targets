@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <BrightWireLocalPackageScript Condition="'$(BrightWireLocalPackageScript)' == ''">$(MSBuildThisFileDirectory)..\RYSYRSHARP\scripts\PackBrightWire.ps1</BrightWireLocalPackageScript>
+    <BrightWireLocalPackageFork>$(MSBuildThisFileDirectory).</BrightWireLocalPackageFork>
+    <BrightWirePublishLocalPackages Condition="'$(BrightWirePublishLocalPackages)' == '' And Exists('$(BrightWireLocalPackageScript)')">true</BrightWirePublishLocalPackages>
+  </PropertyGroup>
+  <!-- Run once for a solution rebuild, or when the BrightWire project itself is rebuilt.
+       Packaging uses fresh output directories so parallel provider builds cannot interfere. -->
+  <Target Name="BrightWireRefreshLocalPackages" AfterTargets="Rebuild"
+          Condition="'$(MSBuildProjectName)' == 'BrightWire' And '$(BrightWirePublishLocalPackages)' == 'true' And '$(DesignTimeBuild)' != 'true'">
+    <Message Importance="high" Text="Refreshing all five local BrightWire packages and TOPModelExplorerAL's package version..." />
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(BrightWireLocalPackageScript)&quot; -ForkPath &quot;$(BrightWireLocalPackageFork)&quot; -UpdateConsumer" />
+  </Target>
+</Project>

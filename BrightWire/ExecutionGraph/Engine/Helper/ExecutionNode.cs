@@ -32,6 +32,11 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
         public NodeBase? Node => _history?.Source;
 
         /// <summary>
+        /// True when this node itself back-propagates
+        /// </summary>
+        public bool Backpropagates => _history?.Backpropagation != null;
+
+        /// <summary>
         /// True when a node before this one (however far back) back-propagates: only then can an error this node passes back have an
         /// effect. The graph's input nodes, and anything else that only passes its signal on, do not.
         /// </summary>

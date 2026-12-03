@@ -66,29 +66,64 @@ namespace BrightWire.ExecutionGraph.Engine
         public async Task Train(GraphExecutionContext executionContext, Action<float>? batchCompleteCallback = null, CancellationToken ct = default)
         {
             LinearAlgebraProvider.PushScope();
-            LearningContext.StartEpoch();
+            var ended = false;
+            try {
+                // the epoch's setup is inside the try: a BeforeEpochStarts callback or a data source that throws is an epoch broken off too
+                LearningContext.StartEpoch();
+                var provider = new MiniBatchProvider(DataSource, Context.Random);
+                executionContext.Add(provider.GetMiniBatches(LearningContext.BatchSize));
 
-            var provider = new MiniBatchProvider(DataSource, Context.Random);
-            executionContext.Add(provider.GetMiniBatches(LearningContext.BatchSize));
+                float operationCount = executionContext.RemainingOperationCount;
+                var index = 0f;
+                var stopped = false;
+                // the token is checked before a batch is taken: a cancel does not take (and lose) the next one
+                while (!ct.IsCancellationRequested && executionContext.GetNextOperation() is { } operation) {
+                    LinearAlgebraProvider.PushScope();
+                    List<IGraphContext>? contextList = null;
+                    try {
+                        contextList = await Train(executionContext, LearningContext, operation, ct).ToListAsync(ct);
+                        // a cancel inside the batch may have cut it short: it is not applied
+                        if (ct.IsCancellationRequested) {
+                            stopped = true;
+                            break;
+                        }
+                        // gradient norm clipping measures the gradient of a row's mean: the rows of this batch, not the largest a batch can have
+                        if (LearningContext is LearningContext own)
+                            own.BatchRows = contextList.Count > 0 ? contextList[0].BatchSequence.MiniBatch.BatchSize : 0;
+                        LearningContext.ApplyUpdates();
+                    }
+                    finally {
+                        // also when the step was refused (a TabMOptimizer step on a gradient that is not a number): the batch's
+                        // contexts and its scope go either way
+                        if (contextList != null) {
+                            foreach (var context in contextList)
+                                context.Dispose();
+                        }
+                        LinearAlgebraProvider.PopScope();
+                    }
 
-            float operationCount = executionContext.RemainingOperationCount;
-            var index = 0f;
-            while (executionContext.GetNextOperation() is { } operation && !ct.IsCancellationRequested) {
-                LinearAlgebraProvider.PushScope();
-                var contextList = await Train(executionContext, LearningContext, operation, ct).ToListAsync(ct);
-                LearningContext.ApplyUpdates();
-                foreach (var context in contextList)
-                    context.Dispose();
-                LinearAlgebraProvider.PopScope();
+                    if (batchCompleteCallback != null) {
+                        var percentage = (++index) / operationCount;
+                        batchCompleteCallback(percentage);
+                    }
+                }
 
-                if (batchCompleteCallback != null) {
-                    var percentage = (++index) / operationCount;
-                    batchCompleteCallback(percentage);
+                // an epoch cancelled before its last batch did not end: it is broken off as one that threw
+                if (!stopped && executionContext.RemainingOperationCount == 0) {
+                    LearningContext.EndEpoch();
+                    ended = true;
                 }
             }
-
-            LearningContext.EndEpoch();
-            LinearAlgebraProvider.PopScope();
+            finally {
+                // an epoch broken off (an exception, a cancel) leaves the context between epochs, its errors dropped, and leaves
+                // nothing queued in the execution context: the next epoch run with it processes its own batches only
+                if (!ended) {
+                    executionContext.ClearPending();
+                    if (LearningContext is LearningContext own)
+                        own.AbortEpoch();
+                }
+                LinearAlgebraProvider.PopScope();
+            }
         }
 
         async IAsyncEnumerable<IGraphContext> Train(GraphExecutionContext executionContext, ILearningContext? learningContext, IGraphOperation operation, [EnumeratorCancellation] CancellationToken ct)

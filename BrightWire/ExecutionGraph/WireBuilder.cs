@@ -544,6 +544,101 @@ namespace BrightWire.ExecutionGraph
         }
 
         /// <summary>
+        /// Adds piecewise linear embeddings of numeric columns (https://arxiv.org/abs/2203.05556, the form TabM uses): a column
+        /// with bins becomes <paramref name="embeddingSize"/> values, a column without is passed on as it is
+        /// </summary>
+        /// <param name="bins">Each column's bin edges, ascending (<see cref="PiecewiseLinearBins.FromQuantiles"/>), or null for a column to pass on: one entry for each incoming connection</param>
+        /// <param name="embeddingSize">Number of values a column with bins becomes</param>
+        /// <param name="name">Optional name to give the node</param>
+        public WireBuilder AddPiecewiseLinearEmbeddings(float[]?[] bins, uint embeddingSize, string? name = null)
+        {
+            if (bins.Length != CurrentSize)
+                throw new ArgumentException($"Bins for {bins.Length} columns, the signal has {CurrentSize}");
+            var node = _factory.CreatePiecewiseLinearEmbeddings(bins, embeddingSize, name);
+            SetNode(node);
+            return SetNewSize(((IPiecewiseLinearEmbeddings)node).OutputSize);
+        }
+
+        /// <summary>
+        /// Adds a feed forward layer of an ensemble whose members share the weight matrix (BatchEnsemble, as TabM uses it):
+        /// member m's result of its rows x is ((x * r_m) W) * s_m + b_m. The signal holds the members' rows one member after
+        /// the other.
+        /// </summary>
+        /// <param name="members">Number of members</param>
+        /// <param name="outputSize">Number of outgoing connections</param>
+        /// <param name="sharedInput">True for the ensemble's first layer: every member reads the same n rows, members x n rows come out</param>
+        /// <param name="inputScaling">How the members' input scales start</param>
+        /// <param name="scalingChunks">The sizes of runs of inputs that start with one scale a member; null for a draw an input</param>
+        /// <param name="name">Optional name to give the node</param>
+        public WireBuilder AddBatchEnsembleFeedForward(uint members, uint outputSize, bool sharedInput, EnsembleScaling inputScaling = EnsembleScaling.Ones, uint[]? scalingChunks = null, string? name = null)
+        {
+            SetNode(_factory.CreateBatchEnsembleFeedForward(members, CurrentSize, outputSize, sharedInput, inputScaling, scalingChunks, name));
+            return SetNewSize(outputSize);
+        }
+
+        /// <summary>
+        /// Adds a linear layer for each member of an ensemble, nothing shared (TabM's prediction heads)
+        /// </summary>
+        /// <param name="members">Number of members</param>
+        /// <param name="outputSize">Number of outgoing connections</param>
+        /// <param name="name">Optional name to give the node</param>
+        public WireBuilder AddEnsembleLinear(uint members, uint outputSize, string? name = null)
+        {
+            SetNode(_factory.CreateEnsembleLinear(members, CurrentSize, outputSize, name));
+            return SetNewSize(outputSize);
+        }
+
+        /// <summary>
+        /// Adds the mean of an ensemble's members: made when the graph is executed; while training the members' rows pass
+        /// unchanged, each to be trained on its own loss (GraphFactory.ErrorMetric.PerMember). An output activation (sigmoid,
+        /// softmax) belongs BEFORE this node, on each member's output: after it, it would be applied to the mean of the raw outputs
+        /// when the graph is executed, which is not the mean of what the members were trained to give
+        /// </summary>
+        /// <param name="members">Number of members</param>
+        /// <param name="name">Optional name to give the node</param>
+        public WireBuilder AddEnsembleMean(uint members, string? name = null)
+        {
+            SetNode(_factory.CreateEnsembleMean(members, name));
+            return this;
+        }
+
+        /// <summary>
+        /// Adds TabM (https://arxiv.org/abs/2410.24210): an ensemble of <paramref name="members"/> multi-layer perceptrons that
+        /// share their weight matrices - each hidden layer an ensemble layer (ReLU, then drop out), a linear output layer for
+        /// each member, and the members' mean. The first layer's input scales start random (signs on plain inputs; normal draws,
+        /// one for all the values of a column, after embeddings), every other scale as 1. Train it with an error metric that
+        /// takes the members' rows (GraphFactory.ErrorMetric.PerMember): each member is trained on its own loss.
+        /// An output activation (a sigmoid or softmax for classification) must be given HERE, as <paramref name="outputActivation"/>:
+        /// it is then applied to each member's output before the mean, so the executed graph gives the mean of the members'
+        /// probabilities - what each member was trained on. Added after this call it would be applied to the mean of the members'
+        /// raw outputs, which is another number (members at 10, -2 and -2: the mean probability is 0.41, the sigmoid of the mean 0.88).
+        /// </summary>
+        /// <param name="members">Number of members (the paper uses 32)</param>
+        /// <param name="hiddenSizes">The size of each hidden layer</param>
+        /// <param name="outputSize">Number of outgoing connections</param>
+        /// <param name="dropOut">Share of each hidden layer's values to drop while training (0..1)</param>
+        /// <param name="featureSizes">After embeddings: the number of incoming connections each column became (<see cref="IPiecewiseLinearEmbeddings.FeatureSizes"/>); null on plain inputs</param>
+        /// <param name="name">Optional name: the layers are named after it (name_1, name_2 ... name_out)</param>
+        /// <param name="outputActivation">Optional activation of each member's output (GraphFactory.SigmoidActivation(), SoftMaxActivation() ...), applied before the members' mean; null for the raw outputs (regression)</param>
+        public WireBuilder AddTabM(uint members, uint[] hiddenSizes, uint outputSize, float dropOut = 0f, uint[]? featureSizes = null, string? name = null, NodeBase? outputActivation = null)
+        {
+            if (hiddenSizes.Length == 0)
+                throw new ArgumentException("TabM needs a hidden layer");
+            for (var l = 0; l < hiddenSizes.Length; l++) {
+                var first = l == 0;
+                var scaling = !first ? EnsembleScaling.Ones : featureSizes != null ? EnsembleScaling.Normal : EnsembleScaling.RandomSigns;
+                AddBatchEnsembleFeedForward(members, hiddenSizes[l], first, scaling, first ? featureSizes : null, name != null ? name + "_" + (l + 1) : null);
+                Add(_factory.ReluActivation());
+                if (dropOut > 0f)
+                    AddDropOut(dropOut);
+            }
+            AddEnsembleLinear(members, outputSize, name != null ? name + "_out" : null);
+            if (outputActivation != null)
+                Add(outputActivation);
+            return AddEnsembleMean(members);
+        }
+
+        /// <summary>
         /// Concatenates the named memory slot with the input signal
         /// </summary>
         /// <param name="slotName">Memory slot name</param>

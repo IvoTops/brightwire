@@ -121,7 +121,7 @@ namespace BrightData
             fixed (T* yfp = other)
             fixed (T* zfp = &array[0]) {
                 if (size >= Consts.MinimumSizeForParallel)
-                    ParallelHelper.For(0, size, new ZipAction<T>(xfp, yfp, func, array));
+                    SpanParallel.For(0, size, new ZipAction<T>(xfp, yfp, func, array));
                 else {
                     var xp = xfp;
                     var yp = yfp;
@@ -193,7 +193,7 @@ namespace BrightData
             fixed (T* xfp = span)
             fixed (T* zfp = &array[0]) {
                 if (size >= Consts.MinimumSizeForParallel)
-                    ParallelHelper.For(0, size, new TransformAction<T>(xfp, transformer, array));
+                    SpanParallel.For(0, size, new TransformAction<T>(xfp, transformer, array));
                 else {
                     var xp = xfp;
                     var zp = zfp;
@@ -224,7 +224,7 @@ namespace BrightData
             fixed (T* xfp = span)
             fixed (T* zfp = &array[0]) {
                 if (size >= Consts.MinimumSizeForParallel)
-                    ParallelHelper.For(0, size, new TransformIndexedWithValueAction<T>(xfp, transformer, array));
+                    SpanParallel.For(0, size, new TransformIndexedWithValueAction<T>(xfp, transformer, array));
                 else {
                     var xp = xfp;
                     var zp = zfp;
@@ -288,7 +288,7 @@ namespace BrightData
             var array = ret.DangerousGetArray().Array!;
 
             if (size >= Consts.MinimumSizeForParallel)
-                ParallelHelper.For(0, size, new TransformIndexedAction<T>(transformer, array));
+                SpanParallel.For(0, size, new TransformIndexedAction<T>(transformer, array));
             else {
                 for (uint i = 0; i < size; i++)
                     array[i] = transformer(i);
@@ -315,7 +315,7 @@ namespace BrightData
 
             fixed (T* xfp = span) {
                 if (size >= Consts.MinimumSizeForParallel)
-                    ParallelHelper.For(0, size, new TransformIndexedWithValueAction<T>(xfp, transformer, array));
+                    SpanParallel.For(0, size, new TransformIndexedWithValueAction<T>(xfp, transformer, array));
                 else {
                     var xp = xfp;
                     for (uint i = 0; i < size; i++)
@@ -347,7 +347,7 @@ namespace BrightData
             fixed (T* xfp = span)
             fixed (T* yfp = other) {
                 if (size >= Consts.MinimumSizeForParallel)
-                    ParallelHelper.For(0, size, new ZipInPlaceAction<T>(xfp, yfp, func));
+                    SpanParallel.For(0, size, new ZipInPlaceAction<T>(xfp, yfp, func));
                 else {
                     var xp = xfp;
                     var yp = yfp;
@@ -411,7 +411,7 @@ namespace BrightData
             var size = span.Length;
             fixed (T* xfp = span) {
                 if (size >= Consts.MinimumSizeForParallel)
-                    ParallelHelper.For(0, size, new MutateAction<T>(mutator, xfp));
+                    SpanParallel.For(0, size, new MutateAction<T>(mutator, xfp));
                 else {
                     var xp = xfp;
                     for (uint i = 0; i < size; i++) {
@@ -436,7 +436,7 @@ namespace BrightData
             var size = span.Length;
             fixed (T* xfp = span) {
                 if (size >= Consts.MinimumSizeForParallel)
-                    ParallelHelper.For(0, size, new MutateIndexedAction<T>(mutator, xfp));
+                    SpanParallel.For(0, size, new MutateIndexedAction<T>(mutator, xfp));
                 else {
                     var xp = xfp;
                     for (uint i = 0; i < size; i++) {
@@ -488,7 +488,7 @@ namespace BrightData
             var size = span.Length;
             fixed (T* fp = span) {
                 if (size >= Consts.MinimumSizeForParallel)
-                    ParallelHelper.For(0, size, new AnalyseAction<T>(analyser, fp));
+                    SpanParallel.For(0, size, new AnalyseAction<T>(analyser, fp));
                 else {
                     var p = fp;
                     for (uint i = 0; i < size; i++)

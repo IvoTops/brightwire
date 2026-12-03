@@ -14,6 +14,9 @@ namespace BrightWire.UnitTests.Helper
         public float BatchLearningRate { get; set; }
         public uint BatchSize { get; set; }
         public uint RowCount { get; set; }
+        public float GradientClippingNorm { get; set; }
+        public float LastGradientNorm { get; set; }
+        public uint ClippedBatchCount { get; set; }
         /// <summary>Every error a node handed over, in order: kept, as the engine's own context keeps them until the updates are applied</summary>
         public readonly System.Collections.Generic.List<(NodeErrorType Type, NodeBase Node, ITensor<float> Error)> Errors = [];
 

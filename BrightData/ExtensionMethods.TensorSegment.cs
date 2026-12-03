@@ -165,10 +165,11 @@ namespace BrightData
         /// <param name="value">Value to set</param>
         public static void Set(this INumericSegment<float> segment, float value)
         {
-            var size = segment.Size;
-            if (size >= Consts.MinimumSizeForParallel) {
-                Parallel.For(0, size, ind => segment[ind] = value);
-            }
+            // on the calling thread: a fill is bound by memory, not by the processor (until 2026-12-02 a large one was spread over the
+            // thread pool a value a call, with no limit on the threads - a segment knows no provider's MaxDegreeOfParallelism)
+            var (array, offset, stride) = segment.GetUnderlyingArray();
+            if (array != null && stride == 1)
+                Array.Fill(array, value, (int)offset, (int)segment.Size);
             else {
                 for (uint i = 0, len = segment.Size; i < len; i++)
                     segment[i] = value;

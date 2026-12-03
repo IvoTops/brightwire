@@ -159,6 +159,28 @@ namespace BrightWire
 		/// </summary>
         void ApplyUpdates();
 
+        /// <summary>
+        /// Gradient norm clipping, as PyTorch's clip_grad_norm_: the largest length the WHOLE gradient of a batch may have - every
+        /// error the nodes handed over for the batch taken together, as the gradient of a row's mean (the nodes hand over sums over
+        /// the batch's rows; the training engine divides their length by the batch's rows). A longer gradient is shortened to this
+        /// length before the updates are applied, every error by the same factor, so its direction is kept. 0 (the default) = no
+        /// clipping and nothing computed. The length is in the error metric's own units: BrightWire's metrics hand over
+        /// target - output, half the gradient of a squared error, and an ensemble's members (ErrorMetric.PerMember) add up on the
+        /// weights they share - a limit of 1 on the mean squared error of k members is k / 2 here
+        /// </summary>
+        float GradientClippingNorm { get; set; }
+
+        /// <summary>
+        /// The length of the last batch's whole gradient before it was clipped, as <see cref="GradientClippingNorm"/> measures it;
+        /// 0 until a batch's updates were applied with clipping on
+        /// </summary>
+        float LastGradientNorm { get; }
+
+        /// <summary>
+        /// How many of the current epoch's batches had their gradient shortened (<see cref="GradientClippingNorm"/>)
+        /// </summary>
+        uint ClippedBatchCount { get; }
+
 		/// <summary>
 		/// Start a new epoch
 		/// </summary>

@@ -18,8 +18,12 @@ namespace ExampleCode
     {
         const int RandomSeed = 0;
 
-        static async Task Main()
+        static async Task Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "tabm-optimizers") {
+                await TabMOptimizerComparison.Run(args.Skip(1).ToArray());
+                return;
+            }
             using var context = new BrightDataContext(null, RandomSeed);
             bool useCuda = true, useMkl = true;
 

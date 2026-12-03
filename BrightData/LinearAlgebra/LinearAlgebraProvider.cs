@@ -69,6 +69,23 @@ namespace BrightData.LinearAlgebra
         public virtual string ProviderName => Consts.DefaultLinearAlgebraProviderName;
 
         /// <summary>
+        /// The most threads one operation may use, 1 keeping everything on the calling thread; the machine's processor count unless
+        /// set. Read by every operation this provider or its matrices spread over threads (the products, the transpose, the outer
+        /// product, the distances, the softmaxes; the AVX-512 provider's kernels) and by work done beside the provider's (drop out's
+        /// mask). Results do not depend on it. The span helpers of ExtensionMethods.Span (ZipParallel, MapParallel, ...) have no
+        /// provider: their limit is <see cref="BrightData.Helper.SpanParallel.MaxDegreeOfParallelism"/>, one for the process - set
+        /// both. Set it before the provider is used from several threads.
+        /// </summary>
+        public int MaxDegreeOfParallelism
+        {
+            get;
+            set => field = Math.Max(1, value);
+        } = Environment.ProcessorCount;
+
+        /// <summary>The options of a parallel loop held to <see cref="MaxDegreeOfParallelism"/></summary>
+        protected internal ParallelOptions ParallelOptions => new() { MaxDegreeOfParallelism = MaxDegreeOfParallelism };
+
+        /// <summary>
         /// Type of vectors that will be created
         /// </summary>
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.NonPublicConstructors)]
@@ -1239,8 +1256,8 @@ namespace BrightData.LinearAlgebra
             var ret = CreateMatrix(rows, columns, false);
             var totalSize = rows * columns;
 
-            if (totalSize >= Consts.MinimumSizeForParallel) {
-                Parallel.For(0, rows * columns, ind => {
+            if (totalSize >= Consts.MinimumSizeForParallel && MaxDegreeOfParallelism > 1) {
+                Parallel.For(0, rows * columns, ParallelOptions, ind => {
                     var i = (uint)(ind % rows);
                     var j = (uint)(ind / rows);
                     ret[i, j] = compareTo[(int)i].FindDistance(vectors[(int)j], distanceMetric);
@@ -1284,8 +1301,8 @@ namespace BrightData.LinearAlgebra
         {
             var size = (uint)compareTo.Count;
             var ret = CreateVector(size, false);
-            if (size >= Consts.MinimumSizeForParallel) {
-                Parallel.For(0, ret.Size, i => {
+            if (size >= Consts.MinimumSizeForParallel && MaxDegreeOfParallelism > 1) {
+                Parallel.For(0, ret.Size, ParallelOptions, i => {
                     ret[i] = vector.FindDistance(compareTo[(int)i], distanceMetric);
                 });
             }
@@ -1320,8 +1337,8 @@ namespace BrightData.LinearAlgebra
         {
             var len = segments.Count;
             var ret = new INumericSegment<T>[len];
-            if (len >= Consts.MinimumSizeForParallel)
-                Parallel.For(0, len, i => ret[i] = Softmax(segments[i]));
+            if (len >= Consts.MinimumSizeForParallel && MaxDegreeOfParallelism > 1)
+                Parallel.For(0, len, ParallelOptions, i => ret[i] = Softmax(segments[i]));
             else {
                 for (var i = 0; i < len; i++)
                     ret[i] = Softmax(segments[i]);
@@ -1338,8 +1355,8 @@ namespace BrightData.LinearAlgebra
         {
             var len = segments.Length;
             var ret = new IMatrix<T>[len];
-            if (len >= Consts.MinimumSizeForParallel)
-                Parallel.For(0, len, i => ret[i] = SoftmaxDerivative(segments[i]));
+            if (len >= Consts.MinimumSizeForParallel && MaxDegreeOfParallelism > 1)
+                Parallel.For(0, len, ParallelOptions, i => ret[i] = SoftmaxDerivative(segments[i]));
             else {
                 for (var i = 0; i < len; i++)
                     ret[i] = SoftmaxDerivative(segments[i]);

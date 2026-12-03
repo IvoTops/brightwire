@@ -16,8 +16,6 @@ namespace BrightData.UnitTests
         readonly ITestOutputHelper            _output;
 
         static readonly uint DefaultVectorSize  = 1000;
-        static readonly uint DefaultRowCount    = 200;
-        static readonly uint DefaultColumnCount = 200;
 
         public TensorTests2(ITestOutputHelper output)
         {
@@ -143,31 +141,49 @@ namespace BrightData.UnitTests
         [CudaFact]
         public void MatrixTransposeThisAndMultiply()
         {
-            using var matrix = _cpu.CreateMatrix(DefaultRowCount, DefaultColumnCount, false);
-            matrix.MapIndexedInPlace((i, j, v) => (i+1) * (j+1));
-
-            Test(
-                matrix, 
-                _mkl.CreateMatrix(DefaultRowCount, DefaultColumnCount, false),
-                _cuda.CreateMatrix(DefaultRowCount, DefaultColumnCount, false),
-                (v1, v2) => v1.TransposeThisAndMultiply(v2),
-                (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2, 12)
-            );
+            CheckTransposeProduct(transposeLeft: true);
         }
 
         [CudaFact]
         public void MatrixTransposeAndMultiply()
         {
-            using var matrix = _cpu.CreateMatrix(DefaultRowCount, DefaultColumnCount, false);
-            matrix.MapIndexedInPlace((i, j, v) => (i+1) * (j+1));
+            CheckTransposeProduct(transposeLeft: false);
+        }
 
-            Test(
-                matrix, 
-                _mkl.CreateMatrix(DefaultRowCount, DefaultColumnCount, false),
-                _cuda.CreateMatrix(DefaultRowCount, DefaultColumnCount, false),
-                (v1, v2) => v1.TransposeAndMultiply(v2),
-                (r1, r2) => Math<float>.AreApproximatelyEqual(r1, r2, 10)
-            );
+        void CheckTransposeProduct(bool transposeLeft)
+        {
+            const uint rows = 200, columns = 192;
+            using var input = _cpu.CreateMatrix(rows, columns, (i, j) => (i + 1) * (j + 1));
+            using var mklInput = _mkl.CreateMatrix(rows, columns, input.Segment);
+            using var cudaInput = _cuda.CreateMatrix(rows, columns, input.Segment);
+            IMatrix<float> Product(IMatrix<float> matrix) => transposeLeft
+                ? matrix.TransposeThisAndMultiply(matrix)
+                : matrix.TransposeAndMultiply(matrix);
+
+            using var cpu = Product(input);
+            using var mkl = Product(mklInput);
+            using var cuda = Product(cudaInput);
+            var size = transposeLeft ? columns : rows;
+            foreach (var result in new[] { cpu, mkl, cuda }) {
+                Assert.Equal(size, result.RowCount);
+                Assert.Equal(size, result.ColumnCount);
+            }
+            Assert.True(Math<float>.AreApproximatelyEqual(cpu, mkl, transposeLeft ? 12 : 10));
+
+            // Each positive dot product is (i+1)(j+1) times the sum of squares from 1 to n.
+            // Rounding both inputs to TF32 contributes about 2 * 2^-11 relative error;
+            // the 200 FP32 accumulation steps fit within the remainder of this bound.
+            double n = transposeLeft ? rows : columns;
+            var sumOfSquares = n * (n + 1) * (2 * n + 1) / 6;
+            var values = cuda.Segment.ToNewArray();
+            for (uint j = 0; j < size; j++) {
+                for (uint i = 0; i < size; i++) {
+                    var expected = (i + 1) * (j + 1) * sumOfSquares;
+                    var actual = values[j * size + i];
+                    if (!(Math.Abs(actual - expected) <= 1e-3 * expected))
+                        Assert.Fail($"CUDA product [{i}, {j}] expected {expected:R} within 0.1%, got {actual:R}");
+                }
+            }
         }
 
         [CudaFact]

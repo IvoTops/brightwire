@@ -46,7 +46,7 @@ namespace BrightData.Avx512
 
         /// <summary>
         /// The transpose, as a matrix of this provider (what is multiplied with it next stays on these kernels) and made within
-        /// <see cref="Avx512LinearAlgebraProvider.MaxDegreeOfParallelism"/>: on the calling thread when that is 1
+        /// <see cref="LinearAlgebraProvider{T}.MaxDegreeOfParallelism"/>: on the calling thread when that is 1
         /// </summary>
         public override IMatrix<float> Transpose()
         {

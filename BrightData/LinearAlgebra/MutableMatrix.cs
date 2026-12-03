@@ -189,8 +189,8 @@ namespace BrightData.LinearAlgebra
                 fixed (T* to = buffer.Span) {
                     float* source = (float*)from, target = (float*)to;
                     var tasks = (rows + RowsPerTask - 1) / RowsPerTask;
-                    if (tasks > 1 && size >= MinimumSizeForParallelTranspose) {
-                        Parallel.For(0, tasks, task => {
+                    if (tasks > 1 && size >= MinimumSizeForParallelTranspose && Lap.MaxDegreeOfParallelism > 1) {
+                        Parallel.For(0, tasks, Lap.ParallelOptions, task => {
                             var first = task * RowsPerTask;
                             CopyRows(source + first, rows, Math.Min(RowsPerTask, rows - first), columns, target + (long)first * columns);
                         });
@@ -877,9 +877,9 @@ namespace BrightData.LinearAlgebra
                 fixed (T* otherPtr = otherSpan)
                 fixed (T* retPtr = retSpan) {
                     if (typeof(T) == typeof(float) && Avx2.IsSupported && Fma.IsSupported)
-                        MatrixMultiplyFloat((float*)matrixPtr, (float*)otherPtr, lda, (int)rowCount, (int)columnCount, (float*)retPtr);
+                        MatrixMultiplyFloat((float*)matrixPtr, (float*)otherPtr, lda, (int)rowCount, (int)columnCount, (float*)retPtr, lap.MaxDegreeOfParallelism);
                     else
-                        MatrixMultiplyTiled3(matrixPtr, otherPtr, lda, rowCount, columnCount, retPtr);
+                        MatrixMultiplyTiled3(matrixPtr, otherPtr, lda, rowCount, columnCount, retPtr, lap.MaxDegreeOfParallelism);
                 }
                 return ret;
             }
@@ -917,7 +917,7 @@ namespace BrightData.LinearAlgebra
                 fixed (T* columnPtr = columnSpan)
                 fixed (T* rowPtr = rowSpan)
                 fixed (T* retPtr = retSpan) {
-                    OuterProductFloat((float*)columnPtr, (float*)rowPtr, (int)rowCount, (int)columnCount, (float*)retPtr);
+                    OuterProductFloat((float*)columnPtr, (float*)rowPtr, (int)rowCount, (int)columnCount, (float*)retPtr, lap.MaxDegreeOfParallelism);
                 }
                 return ret;
             }
@@ -929,15 +929,15 @@ namespace BrightData.LinearAlgebra
             }
         }
 
-        /// <summary>ret (M x N, a column after another): ret[j * M + i] = a[i] * b[j] + 0, whole columns a task when the result is large</summary>
+        /// <summary>ret (M x N, a column after another): ret[j * M + i] = a[i] * b[j] + 0, whole columns a task when the result is large, on <paramref name="threads"/> threads at most</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        static unsafe void OuterProductFloat(float* a, float* b, int M, int N, float* ret)
+        static unsafe void OuterProductFloat(float* a, float* b, int M, int N, float* ret, int threads)
         {
             // about 128 KB of the result a task: its columns are contiguous, so no two tasks write to the same cache line
             var columnsPerTask = Math.Max(1, (1 << 15) / M);
             var tasks = (N + columnsPerTask - 1) / columnsPerTask;
-            if (tasks > 1 && (long)M * N >= MinimumSizeForParallelOuterProduct) {
-                Parallel.For(0, tasks, task => {
+            if (tasks > 1 && (long)M * N >= MinimumSizeForParallelOuterProduct && threads > 1) {
+                Parallel.For(0, tasks, new ParallelOptions { MaxDegreeOfParallelism = threads }, task => {
                     var first = task * columnsPerTask;
                     OuterProductColumns(a, b, M, first, Math.Min(N, first + columnsPerTask), ret);
                 });
@@ -985,7 +985,7 @@ namespace BrightData.LinearAlgebra
                 fixed (T* matrixPtr = matrixSpan)
                 fixed (T* otherPtr = otherSpan)
                 fixed (T* retPtr = retSpan) {
-                    MatrixMultiplyFloatFromColumns((float*)matrixPtr, (float*)otherPtr, size, (int)rowCount, (int)columnCount, (float*)retPtr);
+                    MatrixMultiplyFloatFromColumns((float*)matrixPtr, (float*)otherPtr, size, (int)rowCount, (int)columnCount, (float*)retPtr, lap.MaxDegreeOfParallelism);
                 }
                 return ret;
             }
@@ -1009,7 +1009,7 @@ namespace BrightData.LinearAlgebra
         /// cache and each output row has its own independent FMA dependency chain.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static unsafe void MatrixMultiplyTiled3(T* a, T* b, int size, uint rows, uint cols, T* ret)
+        static unsafe void MatrixMultiplyTiled3(T* a, T* b, int size, uint rows, uint cols, T* ret, int threads)
         {
             const int MBlock = 4;
             var vectorSize = Vector<T>.Count;
@@ -1018,8 +1018,8 @@ namespace BrightData.LinearAlgebra
             var jBlocks = (int)((cols + nBlock - 1) / nBlock);
             var totalTasks = iBlocks * jBlocks;
 
-            if (totalTasks > 1 && rows * cols >= Consts.MinimumSizeForParallel) {
-                Parallel.For(0, totalTasks, task => {
+            if (totalTasks > 1 && rows * cols >= Consts.MinimumSizeForParallel && threads > 1) {
+                Parallel.For(0, totalTasks, new ParallelOptions { MaxDegreeOfParallelism = threads }, task => {
                     var jb = task / iBlocks;
                     var ib = task - jb * iBlocks;
                     MultiplyBlock(a, b, ret, size, rows, cols, ib * MBlock, jb * nBlock, vectorSize);
@@ -1210,7 +1210,7 @@ namespace BrightData.LinearAlgebra
         /// output row, allowing near-peak FMA throughput on AVX2+FMA hardware.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        static unsafe void MatrixMultiplyFloat(float* a, float* b, int K, int M, int N, float* ret)
+        static unsafe void MatrixMultiplyFloat(float* a, float* b, int K, int M, int N, float* ret, int threads)
         {
             const int I_BLOCK = 64;
             const int J_BLOCK = 32;
@@ -1218,8 +1218,8 @@ namespace BrightData.LinearAlgebra
             var jBlocks = (N + J_BLOCK - 1) / J_BLOCK;
             var totalTasks = iBlocks * jBlocks;
 
-            if (totalTasks > 1 && (long)M * N >= Consts.MinimumSizeForParallel) {
-                Parallel.For(0, totalTasks, task => {
+            if (totalTasks > 1 && (long)M * N >= Consts.MinimumSizeForParallel && threads > 1) {
+                Parallel.For(0, totalTasks, new ParallelOptions { MaxDegreeOfParallelism = threads }, task => {
                     var jb = task / iBlocks;
                     var ib = task - jb * iBlocks;
                     MatrixMultiplyFloatBlock(a, b, ret, K, M, N, ib * I_BLOCK, Math.Min(ib * I_BLOCK + I_BLOCK, M), jb * J_BLOCK);
@@ -1239,12 +1239,13 @@ namespace BrightData.LinearAlgebra
         /// exactly as MatrixMultiplyFloat sums it on the transposed matrix.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        static unsafe void MatrixMultiplyFloatFromColumns(float* a, float* b, int K, int M, int N, float* ret)
+        static unsafe void MatrixMultiplyFloatFromColumns(float* a, float* b, int K, int M, int N, float* ret, int threads)
         {
             const int J_BLOCK = 32;
 
-            // rows a task: a multiple of 4 (the kernel's tiles start at multiples of 4), about two tasks a processor, 8 to 64
-            var rowsPerTask = Math.Clamp((M / (2 * Environment.ProcessorCount) + 3) & ~3, 8, 64);
+            // rows a task: a multiple of 4 (the kernel's tiles start at multiples of 4), about two tasks a thread, 8 to 64 (each value
+            // of the result is summed alike however the rows are split)
+            var rowsPerTask = Math.Clamp((M / (2 * Math.Max(1, threads)) + 3) & ~3, 8, 64);
             var tasks = (M + rowsPerTask - 1) / rowsPerTask;
             var jBlocks = (N + J_BLOCK - 1) / J_BLOCK;
 
@@ -1269,8 +1270,8 @@ namespace BrightData.LinearAlgebra
                 }
             }
 
-            if (tasks > 1 && (long)M * N >= Consts.MinimumSizeForParallel)
-                Parallel.For(0, tasks, Rows);
+            if (tasks > 1 && (long)M * N >= Consts.MinimumSizeForParallel && threads > 1)
+                Parallel.For(0, tasks, new ParallelOptions { MaxDegreeOfParallelism = threads }, Rows);
             else {
                 for (var task = 0; task < tasks; task++)
                     Rows(task);

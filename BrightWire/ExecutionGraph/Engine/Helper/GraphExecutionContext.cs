@@ -69,6 +69,17 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
         public void RegisterAdditionalMiniBatch(MiniBatch miniBatch, IGraphData data, Action<IGraphContext, IGraphData> start, Action<IGraphContext[]> end) => _additionalBatches.Push(new(miniBatch, data, start, end));
 
         /// <summary>
+        /// Drops every pending operation, continuation and additional mini batch: what an epoch broken off left behind, so the next
+        /// epoch run with this context does not process it (named memory slots are kept)
+        /// </summary>
+        internal void ClearPending()
+        {
+            _operationList.Clear();
+            _continuationTable.Clear();
+            _additionalBatches.Clear();
+        }
+
+        /// <summary>
         /// Count of remaining operations in queue
         /// </summary>
         public int RemainingOperationCount => _operationList.Count;

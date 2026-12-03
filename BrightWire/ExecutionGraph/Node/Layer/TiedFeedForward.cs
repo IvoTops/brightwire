@@ -58,6 +58,9 @@ namespace BrightWire.ExecutionGraph.Node.Layer
             }
         }
 
+        // the bias's error is handed over as the rows' error signal: its gradient is the columns' sums (UpdateBias)
+        public override double GradientSquaredNorm(NodeErrorType type, ITensor<float> error) => type == NodeErrorType.Bias ? ColumnSumsSquaredNorm(error) : base.GradientSquaredNorm(type, error);
+
         public void UpdateBias(IMatrix<float> delta, ILearningContext context)
         {
             // as the feed forward layer does it: the batch's mean error of each output (the sums divided by the batch's rows, not by the

@@ -792,9 +792,11 @@ namespace BrightData.UnitTests
         [CudaFact]
         public void Tensor3DTransposeThisAndMultiply()
         {
-            var normalDistribution = _context.CreateNormalDistribution<float>();
-            var tensor1 = CheckCreateTensor(9, 3, 3, (_, _, _) => normalDistribution.Sample());
-            var data = 3.AsRange().Select(_ => CheckCreateTensor(3, 3, 3, (i, j, k) => (i + 1) * (j + 1) * (k + 1))).ToArray();
+            // Small signed multiples of 1/8 are exact TF32 inputs. Each nine-term
+            // dot product is also exact in FP32, even when terms cancel.
+            var random = new Random(0);
+            var tensor1 = CheckCreateTensor(9, 3, 3, (_, _, _) => random.Next(-32, 33) / 8f);
+            var data = 3.AsRange().Select(batch => CheckCreateTensor(3, 3, 3, (i, j, k) => (i + 1) * (j + 1) * (k + 1) + batch)).ToArray();
 
             using var cpuTensor1 = _cpu.CreateTensor3D(tensor1);
             using var cpuTensor2 = _cpu.CreateTensor4D(data);
@@ -802,12 +804,14 @@ namespace BrightData.UnitTests
 
             using var gpuTensor1 = _cuda.CreateTensor3D(tensor1);
             using var gpuTensor2 = _cuda.CreateTensor4D(data);
-            var gpu = gpuTensor1.TransposeThisAndMultiply(gpuTensor2);
+            using var gpu = gpuTensor1.TransposeThisAndMultiply(gpuTensor2);
 
             using var mklTensor1 = _mkl.CreateTensor3D(tensor1);
             using var mklTensor2 = _mkl.CreateTensor4D(data);
-            var mkl = mklTensor1.TransposeThisAndMultiply(mklTensor2);
-            AssertSameWithMaxDifference(8, cpu, gpu, mkl);
+            using var mkl = mklTensor1.TransposeThisAndMultiply(mklTensor2);
+            var expected = cpu.Segment.ToNewArray();
+            gpu.Segment.ToNewArray().Should().Equal(expected);
+            mkl.Segment.ToNewArray().Should().Equal(expected);
         }
 
         [CudaFact]

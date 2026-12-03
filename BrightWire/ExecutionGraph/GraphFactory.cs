@@ -533,6 +533,64 @@ namespace BrightWire.ExecutionGraph
 		}
 
 		/// <summary>
+		/// Creates a feed forward layer of an ensemble whose members share the weight matrix (BatchEnsemble,
+		/// https://arxiv.org/abs/2002.06715, as TabM uses it: https://arxiv.org/abs/2410.24210): member m's result of its rows x is
+		/// ((x * r_m) W) * s_m + b_m. The signal holds the members' rows one member after the other.
+		/// </summary>
+		/// <param name="members">Number of members</param>
+		/// <param name="inputSize">Number of incoming connections</param>
+		/// <param name="outputSize">Number of outgoing connections</param>
+		/// <param name="sharedInput">True for the ensemble's first layer: every member reads the same n rows, members x n rows come out</param>
+		/// <param name="inputScaling">How the members' input scales start: random in an ensemble's first layer (what makes the members differ), ones after it</param>
+		/// <param name="scalingChunks">The sizes of runs of inputs that start with one scale a member (the values one column was embedded into: <see cref="IPiecewiseLinearEmbeddings.FeatureSizes"/>); null for a draw an input</param>
+		/// <param name="name">Optional name to give the node</param>
+		/// <returns>A node that is an <see cref="IBatchEnsembleFeedForward"/></returns>
+		public NodeBase CreateBatchEnsembleFeedForward(uint members, uint inputSize, uint outputSize, bool sharedInput, EnsembleScaling inputScaling = EnsembleScaling.Ones, uint[]? scalingChunks = null, string? name = null)
+		{
+			return new Node.Ensemble.BatchEnsembleFeedForward(this, members, inputSize, outputSize, sharedInput, inputScaling, scalingChunks, name);
+		}
+
+		/// <summary>
+		/// Creates a linear layer for each member of an ensemble, nothing shared (TabM's prediction heads). The signal holds the
+		/// members' rows one member after the other.
+		/// </summary>
+		/// <param name="members">Number of members</param>
+		/// <param name="inputSize">Number of incoming connections</param>
+		/// <param name="outputSize">Number of outgoing connections</param>
+		/// <param name="name">Optional name to give the node</param>
+		/// <returns>A node that is an <see cref="IEnsembleLinear"/></returns>
+		public NodeBase CreateEnsembleLinear(uint members, uint inputSize, uint outputSize, string? name = null)
+		{
+			return new Node.Ensemble.EnsembleLinear(this, members, inputSize, outputSize, name);
+		}
+
+		/// <summary>
+		/// Creates a node that makes the mean of an ensemble's members when the graph is executed and passes the members' rows on
+		/// unchanged while training, so that each member is trained on its own loss (use an error metric that takes the members'
+		/// rows: <see cref="ErrorMetricProvider.PerMember"/>)
+		/// </summary>
+		/// <param name="members">Number of members</param>
+		/// <param name="name">Optional name to give the node</param>
+		/// <returns>A node that is an <see cref="IEnsembleMean"/></returns>
+		public NodeBase CreateEnsembleMean(uint members, string? name = null)
+		{
+			return new Node.Ensemble.EnsembleMean(members, name);
+		}
+
+		/// <summary>
+		/// Creates piecewise linear embeddings of numeric columns (https://arxiv.org/abs/2203.05556, the form TabM uses): a column
+		/// with bins becomes <paramref name="embeddingSize"/> values, a column without is passed on as it is
+		/// </summary>
+		/// <param name="bins">Each column's bin edges, ascending (<see cref="PiecewiseLinearBins.FromQuantiles"/> makes them from the training values), or null for a column to pass on</param>
+		/// <param name="embeddingSize">Number of values a column with bins becomes</param>
+		/// <param name="name">Optional name to give the node</param>
+		/// <returns>A node that is an <see cref="IPiecewiseLinearEmbeddings"/></returns>
+		public NodeBase CreatePiecewiseLinearEmbeddings(float[]?[] bins, uint embeddingSize, string? name = null)
+		{
+			return new Node.Ensemble.PiecewiseLinearEmbeddings(this, bins, embeddingSize, name);
+		}
+
+		/// <summary>
 		/// Creates a GRU recurrent layer
 		/// </summary>
 		/// <param name="inputSize">Number of incoming connections</param>
@@ -577,7 +635,7 @@ namespace BrightWire.ExecutionGraph
 		/// <returns></returns>
 		public NodeBase CreateDropOut(float dropoutPercentage, string? name = null)
 		{
-			return new DropOut(Context, dropoutPercentage, name);
+			return new DropOut(dropoutPercentage, name);
 		}
 
 		/// <summary>
@@ -977,6 +1035,15 @@ namespace BrightWire.ExecutionGraph
 			/// Quadratic error metric
 			/// </summary>
 			public IErrorMetric Quadratic { get; } = new ErrorMetric.Quadratic();
+
+			/// <summary>
+			/// An error metric for an ensemble whose members are trained each on its own loss (TabM): while training the graph's
+			/// output holds the members' rows one member after the other (<see cref="GraphFactory.CreateEnsembleMean"/> passes them on),
+			/// and the gradient is <paramref name="metric"/>'s of each member's rows against the batch's targets
+			/// </summary>
+			/// <param name="metric">The error metric of one member's rows</param>
+			/// <param name="members">Number of members</param>
+			public IErrorMetric PerMember(IErrorMetric metric, uint members) => new ErrorMetric.EnsembleMembers(metric, members);
 		}
 		/// <summary>
 		/// Error metrics
