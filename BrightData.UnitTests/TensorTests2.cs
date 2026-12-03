@@ -171,8 +171,10 @@ namespace BrightData.UnitTests
             Assert.True(Math<float>.AreApproximatelyEqual(cpu, mkl, transposeLeft ? 12 : 10));
 
             // Each positive dot product is (i+1)(j+1) times the sum of squares from 1 to n.
-            // Rounding both inputs to TF32 contributes about 2 * 2^-11 relative error;
-            // the 200 FP32 accumulation steps fit within the remainder of this bound.
+            // On cuBLAS's default math (what CudaProvider sets) the card is 2e-7 from that
+            // value, as the CPU providers are (measured on an RTX 4090). The 0.1% bound dates
+            // from TF32 tensor math, which rounds both inputs to a 10 bit mantissa: it was
+            // 2.8e-4 off here, so it passes this bound too. A bound of 1e-5 tells the two apart.
             double n = transposeLeft ? rows : columns;
             var sumOfSquares = n * (n + 1) * (2 * n + 1) / 6;
             var values = cuda.Segment.ToNewArray();

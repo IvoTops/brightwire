@@ -792,8 +792,11 @@ namespace BrightData.UnitTests
         [CudaFact]
         public void Tensor3DTransposeThisAndMultiply()
         {
-            // Small signed multiples of 1/8 are exact TF32 inputs. Each nine-term
-            // dot product is also exact in FP32, even when terms cancel.
+            // Small signed multiples of 1/8 times small whole numbers: every product and
+            // every partial sum of a nine-term dot product is exact in FP32, even when
+            // terms cancel and in any order of adding, so the providers must agree to the bit.
+            // (The inputs were picked to be exact in TF32 as well, from when cuBLAS ran on
+            // TF32 tensor math; CudaProvider sets cuBLAS's default math now.)
             var random = new Random(0);
             var tensor1 = CheckCreateTensor(9, 3, 3, (_, _, _) => random.Next(-32, 33) / 8f);
             var data = 3.AsRange().Select(batch => CheckCreateTensor(3, 3, 3, (i, j, k) => (i + 1) * (j + 1) * (k + 1) + batch)).ToArray();
