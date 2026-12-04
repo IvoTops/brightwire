@@ -515,6 +515,10 @@ namespace BrightWire.ExecutionGraph
 			return new Node.Transformer.MultiHeadSelfAttention(this, size, heads, uniformAttention, zeroOutput, name);
 		}
 
+		/// <summary>Creates a multi-head attention layer for inference over a separate sequence of memory rows.</summary>
+		public ICrossAttention CreateCrossAttention(uint size, uint heads, string? name = null)
+			=> new Node.Transformer.MultiHeadSelfAttention(this, size, heads, false, false, name);
+
 		/// <summary>
 		/// Creates a transformer encoder block over the ROWS of the signal: x + attention(normalise(x)), then
 		/// y + output(relu(hidden(normalise(y)))), with drop out on each half's result while training. Size in = size out.

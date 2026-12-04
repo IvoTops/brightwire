@@ -36,22 +36,17 @@ namespace BrightWire.ExecutionGraph.Node.Attention
 
                 using var weightMatrix = weightVector.Reshape(null, sequenceSize);
                 var softmaxError = weightMatrix.SoftmaxDerivativePerRow(softmax);
-                //using var softmaxErrorMatrix = lap.CreateMatrixFromColumns(softmaxError);
-                using var softmaxErrorMatrix = lap.CreateMatrixFromRows(softmaxError);
-                using var softmaxErrorMatrix2 = softmaxErrorMatrix.Reshape(null, 1);
-                var attentionError = softmaxErrorMatrix2.TransposeThisAndMultiply(inputMatrix);
-                learningContext.AddError(NodeErrorType.Default, _source, attentionError);
-                softmaxError.DisposeAll();
+                try {
+                    using var softmaxErrorMatrix = lap.CreateMatrixFromRows(softmaxError);
+                    using var softmaxErrorMatrix2 = softmaxErrorMatrix.Reshape(null, 1);
+                    var attentionError = softmaxErrorMatrix2.TransposeThisAndMultiply(inputMatrix);
+                    learningContext.AddError(NodeErrorType.Default, _source, attentionError);
+                }
+                finally { softmaxError.DisposeAll(); }
 
                 return left.AsGraphData();
             }
 
-            protected override void DisposeMemory(bool isDisposing)
-            {
-                if (isDisposing) {
-                    softmax.DisposeAll();
-                }
-            }
         }
 
         public SimpleAttention(
@@ -142,6 +137,8 @@ namespace BrightWire.ExecutionGraph.Node.Attention
             using var output = inputMatrix.TransposeAndMultiply(_attention);
             using var output2 = output.Reshape(batchSize, previousBatch.SequenceCount);
             var softmax = output2.SoftmaxPerRow();
+            foreach (var row in softmax)
+                _lap.AddToScope(row);
 
             // construct the final attention output by multiplying attention weights
             using var weightMatrix = _lap.CreateMatrix(inputMatrix.RowCount, inputMatrix.ColumnCount, (i, _) => softmax[i / sequenceSize][i % sequenceSize]);

@@ -4,7 +4,7 @@ using BrightData.Cuda.CudaToolkit.Types;
 
 namespace BrightData.Cuda.Helper
 {
-    readonly struct StreamWrapper : IDisposable
+    sealed class StreamWrapper : IDisposable
     {
         public StreamWrapper()
         {
@@ -14,12 +14,14 @@ namespace BrightData.Cuda.Helper
         }
         public CuStream Stream { get; }
 
-        public IDeviceMemoryPtr AllocateMasterBlock(uint size) => new StreamDeviceMemoryBlock(Stream, size, true);
+        bool _disposed;
 
         public void Dispose()
         {
-            DriverApiNativeMethods.Streams.cuStreamSynchronize(Stream).CheckResult();
-            DriverApiNativeMethods.Streams.cuStreamDestroy_v2(Stream).CheckResult();
+            if (_disposed) return;
+            _disposed = true;
+            try { DriverApiNativeMethods.Streams.cuStreamSynchronize(Stream).CheckResult(); }
+            finally { DriverApiNativeMethods.Streams.cuStreamDestroy_v2(Stream).CheckResult(); }
         }
     }
 }

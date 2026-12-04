@@ -6,15 +6,20 @@ namespace BrightData.Cuda.Helper
     /// <summary>
     /// A pointer to a block of device memory (the block is owned by another pointer)
     /// </summary>
-    internal class PtrToMemory(IDeviceMemoryPtr rootBlock, CuDevicePtr ptr, SizeT size) : IDeviceMemoryPtr
+    internal class PtrToMemory(IDeviceMemoryPtr rootBlock, CuDevicePtr ptr, SizeT size, bool retain = false) : IDeviceMemoryPtr
     {
         readonly CudaDeviceVariable<float> _ptr = new(ptr, false, size);
-        bool                               _addedReference = false;
+        IDeviceMemoryPtr? _ownedReference = retain ? Retain(rootBlock) : null;
+
+        static IDeviceMemoryPtr Retain(IDeviceMemoryPtr block)
+        {
+            block.AddRef();
+            return block;
+        }
 
         public void Dispose()
         {
-            if(_addedReference)
-                Release();
+            System.Threading.Interlocked.Exchange(ref _ownedReference, null)?.Release();
         }
 
         public CudaDeviceVariable<float> DeviceVariable => _ptr;
@@ -68,8 +73,7 @@ namespace BrightData.Cuda.Helper
 
 	    public int AddRef()
         {
-            _addedReference = true;
-		    return rootBlock.AddRef();
+            return rootBlock.AddRef();
 	    }
 
 	    public int Release()

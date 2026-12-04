@@ -25,7 +25,7 @@ namespace BrightWire.ExecutionGraph.Node.Transformer
     /// values - there are no queries and keys.
     /// A node of its own, and a part of <see cref="TransformerEncoder"/>.
     /// </summary>
-    internal class MultiHeadSelfAttention : NodeBase, IMultiHeadSelfAttention, INodeWithParts
+    internal class MultiHeadSelfAttention : NodeBase, ICrossAttention, INodeWithParts
     {
         uint _size, _heads;
         bool _uniform;
@@ -35,25 +35,25 @@ namespace BrightWire.ExecutionGraph.Node.Transformer
         /// <summary>
         /// What a forward pass keeps for its backward pass
         /// </summary>
-        internal sealed class Pass(IMatrix<float> input, IMatrix<float> joined, IMatrix<float>[] queries, IMatrix<float>[] keys, IMatrix<float>[] values, IMatrix<float>[] weights) : IDisposable
+        internal sealed class Pass(IMatrix<float> input, IMatrix<float> joined, uint retainedHeads) : IDisposable
         {
             /// <summary>What the node was given (not the pass's own)</summary>
             public IMatrix<float> Input { get; } = input;
             /// <summary>The heads' results side by side</summary>
             public IMatrix<float> Joined { get; } = joined;
             /// <summary>Each head's columns of Q, K and V</summary>
-            public IMatrix<float>[] Queries { get; } = queries;
-            public IMatrix<float>[] Keys { get; } = keys;
-            public IMatrix<float>[] Values { get; } = values;
+            public IMatrix<float>[] Queries { get; } = new IMatrix<float>[retainedHeads];
+            public IMatrix<float>[] Keys { get; } = new IMatrix<float>[retainedHeads];
+            public IMatrix<float>[] Values { get; } = new IMatrix<float>[retainedHeads];
             /// <summary>Each head's attention weights, TRANSPOSED: column i holds the weights row i gives the rows</summary>
-            public IMatrix<float>[] Weights { get; } = weights;
+            public IMatrix<float>[] Weights { get; } = new IMatrix<float>[retainedHeads];
 
             public void Dispose()
             {
                 Joined.Dispose();
                 foreach (var list in new[] { Queries, Keys, Values, Weights }) {
                     foreach (var matrix in list)
-                        matrix.Dispose();
+                        matrix?.Dispose();
                 }
             }
         }
@@ -134,63 +134,77 @@ namespace BrightWire.ExecutionGraph.Node.Transformer
         /// <paramref name="input"/> must then stay as it is until the backward pass is over.
         /// </summary>
         internal (IMatrix<float> Output, Pass? Pass) Attend(IMatrix<float> input, LinearAlgebraProvider<float> lap, bool keep)
+            => Attend(input, input, lap, keep);
+
+        public IMatrix<float> Attend(IMatrix<float> queryRows, IMatrix<float> memoryRows)
         {
-            if (input.ColumnCount != _size)
-                throw new ArgumentException($"Self-attention of {_size} values was given rows of {input.ColumnCount}");
-            var rows = input.RowCount;
-            var headSize = _size / _heads;
-            var joined = lap.CreateMatrix(rows, _size, false);
-            using var v = _value.Forward(input);
+            ArgumentNullException.ThrowIfNull(queryRows);
+            ArgumentNullException.ThrowIfNull(memoryRows);
+            if (memoryRows.RowCount == 0)
+                throw new ArgumentException("Cross-attention requires at least one memory row", nameof(memoryRows));
+            var lap = queryRows.LinearAlgebraProvider;
+            if (lap != memoryRows.LinearAlgebraProvider || lap != _value.Weight.LinearAlgebraProvider)
+                throw new ArgumentException("The attention layer and its inputs must use the same provider");
+            return Attend(queryRows, memoryRows, lap, false).Output;
+        }
 
-            IMatrix<float>[] queries = [], keys = [], values = [], weights = [];
-            if (_uniform) {
-                // every row gets the mean of the rows' values
-                using var sums = v.ColumnSums();
-                sums.MultiplyInPlace(1f / rows);
-                joined.Segment.Clear();
-                joined.AddToEachRow(sums.Segment);
-            }
-            else {
-                using var q = _query!.Forward(input);
-                using var k = _key!.Forward(input);
-                var scale = 1f / MathF.Sqrt(headSize);
-                if (keep) {
-                    queries = new IMatrix<float>[_heads];
-                    keys = new IMatrix<float>[_heads];
-                    values = new IMatrix<float>[_heads];
-                    weights = new IMatrix<float>[_heads];
+        (IMatrix<float> Output, Pass? Pass) Attend(IMatrix<float> input, IMatrix<float> memory, LinearAlgebraProvider<float> lap, bool keep)
+        {
+            if (input.ColumnCount != _size || memory.ColumnCount != _size)
+                throw new ArgumentException($"Attention requires inputs with {_size} columns");
+            using var v = _value.Forward(memory);
+            var joined = lap.CreateMatrix(input.RowCount, _size, false);
+            var pass = keep ? new Pass(input, joined, _uniform ? 0 : _heads) : null;
+            try {
+                if (_uniform) {
+                    using var sums = v.ColumnSums();
+                    sums.MultiplyInPlace(1f / memory.RowCount);
+                    joined.Segment.Clear();
+                    joined.AddToEachRow(sums.Segment);
                 }
-                for (uint h = 0; h < _heads; h++) {
-                    var qh = TransformerMath.Columns(lap, q, h * headSize, headSize);
-                    var kh = TransformerMath.Columns(lap, k, h * headSize, headSize);
-                    var vh = TransformerMath.Columns(lap, v, h * headSize, headSize);
-
-                    // K Q': column i holds row i's products with every row's key - a row's softmax is then over one run of memory
-                    var wh = kh.TransposeAndMultiply(qh);
-                    TransformerMath.SoftmaxColumns(wh, scale);
-                    using (var result = wh.TransposeThisAndMultiply(vh))
-                        TransformerMath.SetColumns(joined, h * headSize, result);
-
-                    if (keep) {
-                        queries[h] = qh;
-                        keys[h] = kh;
-                        values[h] = vh;
-                        weights[h] = wh;
-                    }
-                    else {
-                        qh.Dispose();
-                        kh.Dispose();
-                        vh.Dispose();
-                        wh.Dispose();
-                    }
+                else {
+                    using var q = _query!.Forward(input);
+                    using var k = _key!.Forward(memory);
+                    AttendProjected(q, k, v, joined, _heads, pass);
                 }
+                return (_output.Forward(joined), pass);
             }
+            catch {
+                pass?.Dispose();
+                throw;
+            }
+            finally {
+                if (pass == null)
+                    joined.Dispose();
+            }
+        }
 
-            var output = _output.Forward(joined);
-            if (keep)
-                return (output, new Pass(input, joined, queries, keys, values, weights));
-            joined.Dispose();
-            return (output, null);
+        // All heads share this path, including pretrained models that transform Q and K
+        // after projection. Inference releases each head as soon as its output is written.
+        internal static void AttendProjected(IMatrix<float> q, IMatrix<float> k, IMatrix<float> v,
+            IMatrix<float> joined, uint heads, Pass? pass = null)
+        {
+            var lap = q.LinearAlgebraProvider;
+            uint width = q.ColumnCount / heads;
+            var scale = 1f / MathF.Sqrt(width);
+            for (uint h = 0; h < heads; h++) {
+                var qh = TransformerMath.Columns(lap, q, h * width, width);
+                using var freeQuery = pass == null ? qh : null;
+                if (pass != null) pass.Queries[h] = qh;
+                var kh = TransformerMath.Columns(lap, k, h * width, width);
+                using var freeKey = pass == null ? kh : null;
+                if (pass != null) pass.Keys[h] = kh;
+                var vh = TransformerMath.Columns(lap, v, h * width, width);
+                using var freeValue = pass == null ? vh : null;
+                if (pass != null) pass.Values[h] = vh;
+                // K Q': each column holds one query's scores over the memory.
+                var wh = kh.TransposeAndMultiply(qh);
+                using var freeWeights = pass == null ? wh : null;
+                if (pass != null) pass.Weights[h] = wh;
+                TransformerMath.SoftmaxColumns(wh, scale);
+                using var result = wh.TransposeThisAndMultiply(vh);
+                TransformerMath.SetColumns(joined, h * width, result);
+            }
         }
 
         /// <summary>
@@ -200,8 +214,6 @@ namespace BrightWire.ExecutionGraph.Node.Transformer
         internal IMatrix<float> Backward(Pass pass, IMatrix<float> error, ILearningContext learningContext, LinearAlgebraProvider<float> lap)
         {
             var rows = error.RowCount;
-            var headSize = _size / _heads;
-
             // through the output projection (the learning context takes a matrix of its own as the bias's error)
             using var joinedError = TransformerMath.Backward(_output, pass.Joined, error.Clone(), learningContext);
             var valueError = lap.CreateMatrix(rows, _size, false);
@@ -217,8 +229,24 @@ namespace BrightWire.ExecutionGraph.Node.Transformer
 
             var queryError = lap.CreateMatrix(rows, _size, false);
             var keyError = lap.CreateMatrix(rows, _size, false);
+            BackwardProjected(pass, joinedError, queryError, keyError, valueError);
+
+            var ret = TransformerMath.Backward(_value, pass.Input, valueError, learningContext);
+            using (var fromQuery = TransformerMath.Backward(_query!, pass.Input, queryError, learningContext))
+                ret.AddInPlace(fromQuery);
+            using (var fromKey = TransformerMath.Backward(_key!, pass.Input, keyError, learningContext))
+                ret.AddInPlace(fromKey);
+            return ret;
+        }
+
+        // Q and K/V can have different row counts. Return each derivative to its own input.
+        internal static void BackwardProjected(Pass pass, IMatrix<float> joinedError, IMatrix<float> queryError,
+            IMatrix<float> keyError, IMatrix<float> valueError)
+        {
+            var lap = joinedError.LinearAlgebraProvider;
+            uint headSize = joinedError.ColumnCount / (uint)pass.Queries.Length;
             var scale = 1f / MathF.Sqrt(headSize);
-            for (uint h = 0; h < _heads; h++) {
+            for (uint h = 0; h < pass.Queries.Length; h++) {
                 using var resultError = TransformerMath.Columns(lap, joinedError, h * headSize, headSize);
                 var wh = pass.Weights[h];
 
@@ -236,14 +264,6 @@ namespace BrightWire.ExecutionGraph.Node.Transformer
                 using (var khError = scoreError.Multiply(pass.Queries[h]))
                     TransformerMath.SetColumns(keyError, h * headSize, khError);
             }
-
-            // through the three projections of the input
-            var ret = TransformerMath.Backward(_value, pass.Input, valueError, learningContext);
-            using (var fromQuery = TransformerMath.Backward(_query!, pass.Input, queryError, learningContext))
-                ret.AddInPlace(fromQuery);
-            using (var fromKey = TransformerMath.Backward(_key!, pass.Input, keyError, learningContext))
-                ret.AddInPlace(fromKey);
-            return ret;
         }
 
         public override (NodeBase FromNode, IGraphData Output, Func<IBackpropagate>? BackProp) ForwardSingleStep(IGraphData signal, uint channel, IGraphContext context, NodeBase? source)

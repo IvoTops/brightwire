@@ -58,6 +58,64 @@ Install-Package BrightWire
 Install-Package BrightData.Cuda
 ```
 
+## Kumo Tabular-S
+
+Use labeled BrightData rows as context to predict classes or regression quantiles for new rows. Download the [small classifier or regressor checkpoint](https://huggingface.co/nvidia/Kumo-Tabular/tree/v1.0.1/small) once. BrightWire reads the official file directly and runs inference in .NET.
+
+```csharp
+using BrightWire.Kumo;
+
+var model = KumoTabularSmall.Load(context.LinearAlgebraProvider, "classifier.pt");
+var (classes, probabilities) = await model.PredictClassesAsync(labeledTable, queryTable);
+// probabilities[row][i] is the probability of classes[i].
+
+var regressor = KumoTabularSmall.Load(context.LinearAlgebraProvider, "regressor.pt");
+var quantiles = await regressor.PredictQuantilesAsync(labeledTable, queryTable);
+var median = quantiles[0][499];
+```
+
+Mark the context target in the table metadata or pass its zero-based `targetColumn`. Query tables can omit the target or retain the context schema. Feature names, types and order must match. Numeric, string, Boolean and explicitly categorical numeric features are supported. Each regression result contains 999 quantiles in the target's original units.
+
+The table API defaults to eight estimators with a reproducible .NET seed. Pass `estimators: 1` for one forward pass on problems with up to ten classes. Larger class sets use multiple ten-way classification subtasks. For comparisons with other runtimes, `Forward` accepts already-prepared rows and returns the raw checkpoint output. Randomized feature and label choices can differ from NVIDIA's Python ensemble for the same seed. Dense projections and attention products run on the selected provider. AVX-512 matrix products respect its `MaxDegreeOfParallelism` setting.
+
+For repeated predictions, fit the table once. The predictor keeps the fitted feature transforms and each estimator’s column and in-context attention keys and values on the selected provider. Multiple estimators share model weights. Dispose the predictor to release the cache.
+
+```csharp
+using var fitted = await model.FitAsync(labeledTable);
+var first = await fitted.PredictClassesAsync(firstQueryTable);
+var second = await fitted.PredictClassesAsync(secondQueryTable);
+```
+
+A fitted regressor exposes `PredictQuantilesAsync(queryTable)`. For already-prepared rows, use `PrepareContext(contextRows, labels, categorical)` and call `Predict(queryRows)` on its result. The one-shot methods release each estimator’s context after use.
+
+To use cross-attention independently, create a layer with `graphFactory.CreateCrossAttention(size, heads)` and call `layer.Attend(queryRows, memoryRows)`. Both matrices use the layer's provider and feature width. The output has one row per query. Dispose the layer and the returned matrix when finished.
+
+To run the reference tests, set `BRIGHTWIRE_KUMO_SMALL` to a directory containing both official checkpoints and run the BrightWire unit tests. [Kumo Tabular paper](docs/papers/2611.23001v1.pdf)
+
+### Training and fine-tuning
+
+Each training step takes two labeled tables with the same schema. Split the rows into a context and a separate query. The context determines the feature encoding, class vocabulary and regression target scaling. The trainer predicts the query targets, reports the mean loss before the update and updates the model weights.
+
+```csharp
+using BrightData.Avx512;
+using BrightData.Cuda;
+using BrightWire.Kumo;
+
+var provider = context.UseCuda(); // For an AVX-512 CPU, use context.UseAvx512().
+var model = KumoTabularSmall.Load(provider, "classifier.pt");
+// For training from scratch, use KumoTabularSmall.Create(provider, classifier: true, seed: 39).
+using var trainer = model.CreateTrainer();
+
+var loss = await trainer.TrainStepAsync(labeledContext, labeledQuery);
+// Repeat TrainStepAsync on further episodes. Vary seed to change the feature transformation and ordering.
+var trained = trainer.ExportModel();
+trained.Save("classifier-tuned.bwkumo");
+```
+
+For regression, load `regressor.pt` or create a model with `classifier: false`. Regression minimizes mean pinball loss across 999 quantiles. Classification minimizes cross-entropy over up to ten context classes per episode. Every query class must appear in its context. Use `TrainStep` directly for already-prepared rows and targets.
+
+The trainer uses full-precision SGD with a default learning rate of `0.001` and global gradient norm limit of `1`. Set `maxGradientNorm: 0` to disable clipping. Both providers run the training matrix products, their backward passes and parameter updates. Training retains block inputs and replays bounded batches during backpropagation. Long attention sequences use query tiles that keep the full labeled context. CUDA runs tensor rearrangement, normalization, activations and grouped attention on the GPU when its driver accepts the bundled transformer kernels. Older drivers use the portable implementation. Feature preparation and reporting the loss use the CPU. Load the exported checkpoint on either provider to predict or resume training.
+
 ## Features
 
 ### Neural Networks

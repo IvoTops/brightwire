@@ -50,28 +50,36 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
             [EnumeratorCancellation] CancellationToken ct)
         {
             lap.PushScope();
-            float operationCount = executionContext.RemainingOperationCount;
-            var index = 0f;
+            try {
+                float operationCount = executionContext.RemainingOperationCount;
+                var index = 0f;
 
-            while (executionContext.GetNextOperation() is { } operation && !ct.IsCancellationRequested)
-            {
-                lap.PushScope();
-                await foreach (var context in ProcessOperation(executionContext, operation, hooks, start, ct))
+                while (executionContext.GetNextOperation() is { } operation && !ct.IsCancellationRequested)
                 {
-                    foreach (var result in context.Results)
-                        yield return result;
-                    context.Dispose();
-                }
-                lap.PopScope();
+                    lap.PushScope();
+                    try {
+                        await foreach (var context in ProcessOperation(executionContext, operation, hooks, start, ct))
+                        {
+                            using (context) {
+                                foreach (var result in context.Results)
+                                    yield return result;
+                            }
+                        }
+                    }
+                    finally {
+                        lap.PopScope();
+                    }
 
-                if (batchCompleteCallback != null)
-                {
-                    var percentage = (++index) / operationCount;
-                    batchCompleteCallback(percentage);
+                    if (batchCompleteCallback != null)
+                    {
+                        var percentage = (++index) / operationCount;
+                        batchCompleteCallback(percentage);
+                    }
                 }
             }
-
-            lap.PopScope();
+            finally {
+                lap.PopScope();
+            }
         }
 
         /// <summary>

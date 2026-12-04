@@ -18,6 +18,8 @@ namespace BrightData.LinearAlgebra.VectorIndexing.IndexStrategy
 
         public void Dispose()
         {
+            _embeddingIndex.Dispose();
+            Storage.Dispose();
             weights.Dispose();
             bias.Dispose();
         }

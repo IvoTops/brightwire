@@ -97,6 +97,104 @@ namespace BrightData.UnitTests
     public class CudaTests : CudaBase
     {
         [CudaFact]
+        public void TensorDisposalReleasesOnlyItsOwnReference()
+        {
+            var matrix = _cuda.CreateMatrix(2, 2, true);
+            using var view = matrix.Reshape();
+            using (var column = matrix.GetColumn(0))
+            using (var columnVector = _cuda.CreateVector(column))
+                columnVector.Size.Should().Be(2);
+
+            _cuda.PushScope();
+            try {
+                matrix.Dispose();
+                matrix.Dispose();
+            }
+            finally { _cuda.PopScope(); }
+
+            Assert.True(view.Segment.IsValid);
+            view[0] = 3;
+            Assert.Equal(3f, view[0]);
+            view.Dispose();
+            Assert.False(matrix.Segment.IsValid);
+        }
+
+        [CudaFact]
+        public void SoftmaxDerivativeRowsRetainTheirOwnStorage()
+        {
+            using var error = _cuda.CreateMatrix(1, 2, (_, c) => c == 0 ? 1f : -1f);
+            using var probabilities = _cuda.CreateSegment(2, 0.5f);
+            var derivatives = error.SoftmaxDerivativePerRow([probabilities]);
+            using var row = Assert.Single(derivatives);
+            Assert.True(row.IsValid);
+            row.ToNewArray().Should().Equal(0.5f, -0.5f);
+            row.Dispose();
+            Assert.False(row.IsValid);
+        }
+
+        [CudaFact]
+        public unsafe void ScalarDistancesRecycleTheirScratchBlock()
+        {
+            using var a = _cuda.CreateSegment(128, 1f);
+            using var b = _cuda.CreateSegment(128, 2f);
+            var provider = _cuda.Provider;
+            CuDevicePtr address;
+            using (var scratch = provider.Allocate(128))
+                address = scratch.DevicePointer;
+            var x = a.GetDeviceMemoryPtr();
+            var y = b.GetDeviceMemoryPtr();
+            for (int i = 0; i < 3; i++) {
+                Assert.Equal(128f, provider.ManhattanDistance(x, y, 128));
+                Assert.Equal(MathF.Sqrt(128), provider.EuclideanDistance(x, y, 128));
+            }
+            using var recycled = provider.Allocate(128);
+            Assert.Equal(address, recycled.DevicePointer);
+        }
+
+        [CudaFact]
+        public unsafe void StreamCopiesFinishBeforeReturningHostMemory()
+        {
+            _cuda.BindThread();
+            using var wrapper = new StreamWrapper();
+            var stream = wrapper.Stream;
+            using var block = _cuda.Provider.Allocate(2, &stream);
+            block.CopyToDevice(new float[] { 1, 2, 3 });
+            var target = new float[] { 9, 9, 9, 9, 9 };
+            block.CopyToHost(new ArraySegment<float>(target, 1, 3));
+            Assert.Equal(new float[] { 9, 1, 2, 9, 9 }, target);
+        }
+
+        [CudaFact]
+        public void RectangularMatrixVectorProductAllocatesOneValuePerRow()
+        {
+            using var matrix = _cuda.CreateMatrix(2, 3, (r, c) => 1 + r + 2 * c);
+            using var vector = _cuda.CreateVector(3, _ => 1f);
+            using var product = matrix.Multiply(vector);
+            Assert.Equal(new float[] { 9, 12 }, product.Segment.ToNewArray());
+        }
+
+        [CudaFact]
+        public void DisposingOneProviderWrapperKeepsTheSharedCudaContextAlive()
+        {
+            var first = _cuda;
+            using var second = new CudaLinearAlgebraProvider(_context, first.Provider);
+            first.Dispose();
+            first.Dispose();
+            using var matrix = second.CreateMatrix(2, 2, true);
+            matrix[0, 0] = 7f;
+            Assert.Equal(7f, matrix[0, 0]);
+        }
+
+        [Fact]
+        public void ClosedDevicePoolRejectsNewAllocations()
+        {
+            var pool = new MemoryPool();
+            pool.Dispose();
+            pool.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => pool.GetPtr(64UL));
+        }
+
+        [CudaFact]
         public void CopyToWrapperWithStride()
         {
             using var empty = _cuda.CreateSegment(24, true);
@@ -118,8 +216,7 @@ namespace BrightData.UnitTests
 
             // a part of a block (an offset pointer into it) too
             using var matrix = _cuda.CreateMatrix(4, 3, true);
-            // (not disposed: the column holds no reference of its own to the matrix's memory)
-            var column = matrix.GetColumn(1);
+            using var column = matrix.GetColumn(1);
             column.CopyFrom(new float[] { 7, 8 }, 1);
             matrix.Segment.ToNewArray().Should().Equal([0, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0]);
 

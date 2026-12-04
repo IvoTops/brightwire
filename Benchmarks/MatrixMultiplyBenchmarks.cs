@@ -5,7 +5,6 @@ using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using BenchmarkDotNet.Attributes;
 using BrightData;
-using BrightData.LinearAlgebra;
 using CommunityToolkit.HighPerformance.Buffers;
 
 #pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider declaring as nullable.
@@ -24,7 +23,7 @@ namespace Benchmarks
 
         float* _a, _b, _retOld, _retNew;
         IMatrix<float> _m, _n;
-        LinearAlgebraProvider<float> _lap;
+        BrightDataContext _context;
 
         [GlobalSetup]
         public void GlobalSetup()
@@ -41,9 +40,10 @@ namespace Benchmarks
                 _b[i] = (((i * 7) % 16) * 0.0625f) - 0.4f;
             }
 
-            _lap = new LinearAlgebraProvider<float>(new BrightDataContext());
-            _m = _lap.CreateMatrix((uint)Size, (uint)Size, (x, y) => _a[(long)x + y * Size]);
-            _n = _lap.CreateMatrix((uint)Size, (uint)Size, (x, y) => _b[(long)x + y * Size]);
+            _context = new BrightDataContext();
+            var lap = _context.LinearAlgebraProvider;
+            _m = lap.CreateMatrix((uint)Size, (uint)Size, (x, y) => _a[(long)x + y * Size]);
+            _n = lap.CreateMatrix((uint)Size, (uint)Size, (x, y) => _b[(long)x + y * Size]);
         }
 
         [GlobalCleanup]
@@ -55,6 +55,7 @@ namespace Benchmarks
             NativeMemory.AlignedFree(_retNew);
             _m?.Dispose();
             _n?.Dispose();
+            _context?.Dispose();
         }
 
         static unsafe float* Allocated(int size)

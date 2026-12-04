@@ -463,12 +463,17 @@ namespace BrightData
         {
             var context = table.Context;
             var (training, test) = table.AllOrSpecifiedRowIndices(false).Shuffle(table.Context.Random).ToArray().Split(trainingFraction);
-            var (trainingStream, testStream) = (GetMemoryOrFileStream(trainingFilePath), GetMemoryOrFileStream(testFilePath));
-            await Task.WhenAll(
-                table.WriteRowsTo(trainingStream, training), 
-                table.WriteRowsTo(testStream, test)
-            );
-            return (await context.LoadTableFromStream(trainingStream), await context.LoadTableFromStream(testStream));
+            var trainingTable = WriteAndLoadTable(context, trainingFilePath, stream => table.WriteRowsTo(stream, training));
+            var testTable = WriteAndLoadTable(context, testFilePath, stream => table.WriteRowsTo(stream, test));
+            try {
+                await Task.WhenAll(trainingTable, testTable);
+                return (trainingTable.Result, testTable.Result);
+            }
+            catch {
+                if (trainingTable.IsCompletedSuccessfully) trainingTable.Result.Dispose();
+                if (testTable.IsCompletedSuccessfully) testTable.Result.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
@@ -656,9 +661,7 @@ namespace BrightData
                     builder.AddRow(input);
             }
 
-            var stream = GetMemoryOrFileStream(filePath);
-            await builder.WriteTo(stream);
-            return await LoadTableFromStream(dataTable.Context, stream);
+            return await WriteAndLoadTable(dataTable.Context, filePath, builder.WriteTo);
         }
 
         /// <summary>
@@ -888,9 +891,7 @@ namespace BrightData
         /// <returns></returns>
         public static async Task<IDataTable> CopyColumnsToNewTable(this IDataTable table, string? filePath, params uint[] columnIndices)
         {
-            var stream = GetMemoryOrFileStream(filePath);
-            await table.WriteColumnsTo(stream, columnIndices);
-            return await table.Context.LoadTableFromStream(stream);
+            return await WriteAndLoadTable(table.Context, filePath, stream => table.WriteColumnsTo(stream, columnIndices));
         }
 
         /// <summary>
@@ -1182,18 +1183,21 @@ namespace BrightData
             var ret = new (string Label, IDataTable Table)[groups.Count];
 
             uint index = 0;
-            foreach (var (label, columnData) in groups) {
-                var writer = new ColumnOrientedDataTableBuilder(context);
-                var newColumns = writer.CreateColumnsFrom(dataTable);
-                var operations = newColumns.Select((x, i) => GenericTypeMapping.IndexedCopyOperation(dataTable.GetColumn((uint)i), x, columnData)).ToArray();
-                await operations.ExecuteAllAsOne();
-                var outputStream = GetMemoryOrFileStream(filePathProvider?.Invoke(label));
-                await writer.WriteTo(outputStream);
-                
-                outputStream.Seek(0, SeekOrigin.Begin);
-                ret[index++] = (label, await LoadTableFromStream(dataTable.Context, outputStream));
+            try {
+                foreach (var (label, columnData) in groups) {
+                    var writer = new ColumnOrientedDataTableBuilder(context);
+                    var newColumns = writer.CreateColumnsFrom(dataTable);
+                    var operations = newColumns.Select((x, i) => GenericTypeMapping.IndexedCopyOperation(dataTable.GetColumn((uint)i), x, columnData)).ToArray();
+                    await operations.ExecuteAllAsOne();
+                    var table = await WriteAndLoadTable(context, filePathProvider?.Invoke(label), writer.WriteTo);
+                    ret[index++] = (label, table);
+                }
             }
-
+            catch {
+                for (uint i = 0; i < index; i++)
+                    ret[i].Table.Dispose();
+                throw;
+            }
             return ret;
         }
 
@@ -1229,6 +1233,19 @@ namespace BrightData
             }
 
             return sb.ToString();
+        }
+
+        static async Task<IDataTable> WriteAndLoadTable(BrightDataContext context, string? filePath, Func<Stream, Task> write)
+        {
+            var stream = GetMemoryOrFileStream(filePath);
+            try {
+                await write(stream);
+            }
+            catch {
+                await stream.DisposeAsync();
+                throw;
+            }
+            return await context.LoadTableFromStream(stream);
         }
 
         static Stream GetMemoryOrFileStream(string? filePath) => String.IsNullOrWhiteSpace(filePath)
@@ -1291,9 +1308,8 @@ namespace BrightData
         /// <param name="columns">Typed segments (table columns)</param>
         /// <param name="filePath">File path</param>
         /// <returns></returns>
-        public static Task<IDataTable> BuildDataTable(this BrightDataContext context, MetaData tableMetaData, IReadOnlyBufferWithMetaData[] columns, string? filePath) => context
-            .BuildDataTable(tableMetaData, columns, GetMemoryOrFileStream(filePath))
-        ;
+        public static Task<IDataTable> BuildDataTable(this BrightDataContext context, MetaData tableMetaData, IReadOnlyBufferWithMetaData[] columns, string? filePath) =>
+            WriteAndLoadTable(context, filePath, stream => context.WriteDataTable(tableMetaData, columns, stream));
 
         /// <summary>
         /// Maps table rows to another type
@@ -1385,8 +1401,8 @@ namespace BrightData
                 return context.LoadTableFromFile(path, loadIntoMemory:false);
             }
 
-            if(stream is MemoryStream memoryStream)
-                return ColumnOrientedDataTable.Load(context, new MemoryByteBlockReader(memoryStream.GetBuffer(), shouldTakeOwnershipOfStream ? memoryStream : null));
+            if (stream is MemoryStream memoryStream && memoryStream.TryGetBuffer(out var buffer))
+                return ColumnOrientedDataTable.Load(context, new MemoryByteBlockReader(buffer.AsMemory(), shouldTakeOwnershipOfStream ? memoryStream : null));
             return ColumnOrientedDataTable.Load(context, new StreamByteBlockReader(stream, shouldTakeOwnershipOfStream));
         }
 

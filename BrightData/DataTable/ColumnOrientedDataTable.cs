@@ -71,7 +71,7 @@ namespace BrightData.DataTable
 
             // read the metadata
             _columnMetaData = new MetaData[ColumnCount];
-            var metadataReader = new BinaryReader(metaData.AsStream(), Encoding.UTF8, true);
+            using var metadataReader = new BinaryReader(metaData.AsStream(), Encoding.UTF8);
             for (var i = 0; i < ColumnCount + 1; i++) {
                 if (i == 0)
                     MetaData = new(metadataReader);
@@ -87,13 +87,19 @@ namespace BrightData.DataTable
 
         public static async Task<IDataTable> Load(BrightDataContext context, IByteBlockReader reader)
         {
-            var headerSize = Unsafe.SizeOf<TableHeader>();
-            var header = (await reader.GetBlock(0, (uint)headerSize)).Span.Cast<byte, TableHeader>()[0];
-            var columnsBlock = reader.GetBlock(header.InfoOffset, header.InfoSizeBytes);
-            var metaDataBlock = reader.GetBlock(header.MetaDataOffset, reader.Size - header.MetaDataOffset);
-            await Task.WhenAll(columnsBlock, metaDataBlock);
-            var columns = columnsBlock.Result.Span.Cast<byte, Column>().ToArray();
-            return new ColumnOrientedDataTable(context, header, columns, metaDataBlock.Result, reader);
+            try {
+                var headerSize = Unsafe.SizeOf<TableHeader>();
+                var header = (await reader.GetBlock(0, (uint)headerSize)).Span.Cast<byte, TableHeader>()[0];
+                var columnsBlock = reader.GetBlock(header.InfoOffset, header.InfoSizeBytes);
+                var metaDataBlock = reader.GetBlock(header.MetaDataOffset, reader.Size - header.MetaDataOffset);
+                await Task.WhenAll(columnsBlock, metaDataBlock);
+                var columns = columnsBlock.Result.Span.Cast<byte, Column>().ToArray();
+                return new ColumnOrientedDataTable(context, header, columns, metaDataBlock.Result, reader);
+            }
+            catch {
+                reader.Dispose();
+                throw;
+            }
         }
 
         public MetaData MetaData { get; }

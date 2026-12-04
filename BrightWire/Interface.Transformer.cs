@@ -71,6 +71,13 @@ namespace BrightWire
         IFeedForward Output { get; }
     }
 
+    /// <summary>Multi-head attention with separate query and memory sequences at inference.</summary>
+    public interface ICrossAttention : IMultiHeadSelfAttention, System.IDisposable
+    {
+        /// <summary>Project queries from queryRows and keys and values from memoryRows. The caller owns the result.</summary>
+        IMatrix<float> Attend(IMatrix<float> queryRows, IMatrix<float> memoryRows);
+    }
+
     /// <summary>
     /// A transformer encoder block over the rows of the signal, each half around a skip connection with the normalisation first:
     /// x + drop out(attention(normalise(x))), then y + drop out(output(relu(hidden(normalise(y)))))

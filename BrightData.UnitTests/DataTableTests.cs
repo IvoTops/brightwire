@@ -12,6 +12,16 @@ namespace BrightData.UnitTests
 {
     public class DataTableTests : CpuBase
     {
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task FailedTableLoadRespectsStreamOwnership(bool takeOwnership)
+        {
+            using var stream = new System.IO.MemoryStream(new byte[1]);
+            await Assert.ThrowsAsync<System.IO.EndOfStreamException>(() => _context.LoadTableFromStream(stream, takeOwnership));
+            Assert.Equal(!takeOwnership, stream.CanRead);
+        }
+
         [Fact]
         public async Task TestColumnTypes()
         {

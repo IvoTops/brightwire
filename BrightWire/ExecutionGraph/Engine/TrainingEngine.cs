@@ -51,14 +51,17 @@ namespace BrightWire.ExecutionGraph.Engine
         public async IAsyncEnumerable<ExecutionResult> Execute(IDataSource dataSource, uint batchSize = 128, Action<float>? batchCompleteCallback = null, [EnumeratorCancellation] CancellationToken ct = default)
         {
             LinearAlgebraProvider.PushScope();
-            var provider = new MiniBatchProvider(dataSource, null);
-            using var executionContext = new GraphExecutionContext(this);
-            executionContext.Add(provider.GetMiniBatches(batchSize));
+            try {
+                var provider = new MiniBatchProvider(dataSource, null);
+                using var executionContext = new GraphExecutionContext(this);
+                executionContext.Add(provider.GetMiniBatches(batchSize));
 
-            await foreach (var result in GraphBatchProcessor.ExecuteBatchLoop(LinearAlgebraProvider, executionContext, _hooks, Start, batchCompleteCallback, ct))
-                yield return result;
-
-            LinearAlgebraProvider.PopScope();
+                await foreach (var result in GraphBatchProcessor.ExecuteBatchLoop(LinearAlgebraProvider, executionContext, _hooks, Start, batchCompleteCallback, ct))
+                    yield return result;
+            }
+            finally {
+                LinearAlgebraProvider.PopScope();
+            }
         }
 
         public NodeBase Start { get; private set; }

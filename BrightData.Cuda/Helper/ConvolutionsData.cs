@@ -10,20 +10,27 @@ namespace BrightData.Cuda.Helper
 	    {
 		    Count = (uint)convolutions.Count;
 		    X = cuda.Allocate(Count);
-		    Y = cuda.Allocate(Count);
+            try {
+                Y = cuda.Allocate(Count);
 
-		    using var xData = SpanOwner<float>.Allocate((int)Count);
-            using var yData = SpanOwner<float>.Allocate((int)Count);
-            var xDataArray = xData.DangerousGetArray().Array!;
-            var yDataArray = yData.DangerousGetArray().Array!;
-		    for (var i = 0; i < Count; i++) {
-			    var item = convolutions[i];
-                xDataArray[i] = item.X;
-                yDataArray[i] = item.Y;
-		    }
+                using var xData = SpanOwner<float>.Allocate((int)Count);
+                using var yData = SpanOwner<float>.Allocate((int)Count);
+                var xDataArray = xData.DangerousGetArray().Array!;
+                var yDataArray = yData.DangerousGetArray().Array!;
+                for (var i = 0; i < Count; i++) {
+                    var item = convolutions[i];
+                    xDataArray[i] = item.X;
+                    yDataArray[i] = item.Y;
+                }
 
-		    X.CopyToDevice(xDataArray);
-		    Y.CopyToDevice(yDataArray);
+                X.CopyToDevice(xDataArray);
+                Y.CopyToDevice(yDataArray);
+            }
+            catch {
+                Y?.Dispose();
+                X.Dispose();
+                throw;
+            }
 	    }
 
 		public IDeviceMemoryPtr X { get; }

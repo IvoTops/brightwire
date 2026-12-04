@@ -12,7 +12,7 @@ namespace BrightData.Cuda
 
         public void Dispose()
         {
-            Release();
+            DeviceMemory.Dispose();
         }
 
         public static bool IsCuda(IReadOnlyNumericSegment<float> segment, [NotNullWhen(true)]out CudaTensorSegment? cudaSegment)
@@ -64,8 +64,14 @@ namespace BrightData.Cuda
         public MemoryOwner<float> ToNewMemoryOwner()
         {
             var ret = MemoryOwner<float>.Allocate((int)Size);
-            DeviceMemory.CopyToHost(ret.DangerousGetArray());
-            return ret;
+            try {
+                DeviceMemory.CopyToHost(ret.DangerousGetArray());
+                return ret;
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
         public float[] ToNewArray()
@@ -129,8 +135,15 @@ namespace BrightData.Cuda
         {
             wasTempUsed = true;
             temp = SpanOwner<float>.Allocate((int)Size);
-            DeviceMemory.CopyToHost(temp.DangerousGetArray());
-            return temp.Span;
+            try {
+                DeviceMemory.CopyToHost(temp.DangerousGetArray());
+                return temp.Span;
+            }
+            catch {
+                temp.Dispose();
+                temp = SpanOwner<float>.Empty;
+                throw;
+            }
         }
 
         public (float[]? Array, uint Offset, uint Stride) GetUnderlyingArray() => (null, 0, 0);

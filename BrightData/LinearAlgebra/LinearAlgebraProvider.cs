@@ -22,7 +22,6 @@ namespace BrightData.LinearAlgebra
         /// A scope of disposable objects
         /// </summary>
         protected readonly ConcurrentStack<ConcurrentDictionary<IDisposable, bool>> Scope = new();
-        bool _isPoppingScope = false;
 
         /// <summary>
         /// Constructor
@@ -49,13 +48,9 @@ namespace BrightData.LinearAlgebra
 
         void InternalDispose()
         {
-            _isPoppingScope = true;
-            foreach (var set in Scope) {
+            while (Scope.TryPop(out var set))
                 foreach (var item in set.Keys)
                     item.Dispose();
-            }
-            _isPoppingScope = false;
-            Scope.Clear();
         }
 
         /// <summary>
@@ -81,6 +76,46 @@ namespace BrightData.LinearAlgebra
             get;
             set => field = Math.Max(1, value);
         } = Environment.ProcessorCount;
+
+        /// <summary>Copy or add equally spaced blocks of rows between two distinct matrices
+        /// on this provider. All columns participate. Steps and offsets are measured in rows.</summary>
+        internal void TransferRowBlocks(IMatrix<T> source, int firstSource, int sourceStep,
+            IMatrix<T> target, int firstTarget, int targetStep, int length, int blocks, bool add = false)
+        {
+            if (source.LinearAlgebraProvider != this || target.LinearAlgebraProvider != this ||
+                source.ColumnCount != target.ColumnCount || ReferenceEquals(source.Segment, target.Segment))
+                throw new ArgumentException("Expected distinct matrices with matching columns on the same provider");
+            if (firstSource < 0 || firstTarget < 0 || blocks < 1 || length < 1 ||
+                sourceStep < length || targetStep < length ||
+                firstSource + (long)(blocks - 1) * sourceStep + length > source.RowCount ||
+                firstTarget + (long)(blocks - 1) * targetStep + length > target.RowCount)
+                throw new ArgumentOutOfRangeException(nameof(blocks));
+            TransferRowBlocksCore(source, firstSource, sourceStep, target, firstTarget, targetStep, length, blocks, add);
+        }
+
+        /// <summary>Provider implementation of a validated row-block transfer.</summary>
+        protected virtual void TransferRowBlocksCore(IMatrix<T> source, int firstSource, int sourceStep,
+            IMatrix<T> target, int firstTarget, int targetStep, int length, int blocks, bool add)
+        {
+            var (src, srcBase, srcStride) = source.Segment.GetUnderlyingArray();
+            var (dst, dstBase, dstStride) = target.Segment.GetUnderlyingArray();
+            for (int c = 0; c < source.ColumnCount; c++) {
+                int s = checked((int)(c * source.RowCount + firstSource));
+                int d = checked((int)(c * target.RowCount + firstTarget));
+                for (int b = 0; b < blocks; b++, s += sourceStep, d += targetStep) {
+                    if (src != null && dst != null && srcStride == 1 && dstStride == 1) {
+                        var input = src.AsSpan((int)srcBase + s, length);
+                        var output = dst.AsSpan((int)dstBase + d, length);
+                        if (!add) input.CopyTo(output);
+                        else for (int i = 0; i < length; i++) output[i] += input[i];
+                    }
+                    else for (int i = 0; i < length; i++) {
+                        var value = source.Segment[s + i];
+                        target.Segment[d + i] = add ? target.Segment[d + i] + value : value;
+                    }
+                }
+            }
+        }
 
         /// <summary>The options of a parallel loop held to <see cref="MaxDegreeOfParallelism"/></summary>
         protected internal ParallelOptions ParallelOptions => new() { MaxDegreeOfParallelism = MaxDegreeOfParallelism };
@@ -112,7 +147,7 @@ namespace BrightData.LinearAlgebra
         /// <summary>
         /// Adds a new scope
         /// </summary>
-        public void PushScope() => Scope.Push(new());
+        public void PushScope() => Scope.Push(new(ReferenceEqualityComparer.Instance));
 
         /// <summary>
         /// Pops that last scope and disposes all objects within that scope
@@ -131,7 +166,13 @@ namespace BrightData.LinearAlgebra
         /// <param name="obj"></param>
         /// <returns></returns>
         public bool AddToScope(IDisposable obj) => Scope.First().TryAdd(obj, true);
-        internal bool RemoveFromScope(IDisposable obj) => _isPoppingScope || (Scope.FirstOrDefault()?.TryRemove(new KeyValuePair<IDisposable, bool>(obj, true)) ?? false);
+        internal ConcurrentDictionary<IDisposable, bool> RegisterScopedResource(IDisposable resource)
+        {
+            if (!Scope.TryPeek(out var scope))
+                throw new ObjectDisposedException(GetType().Name);
+            scope.TryAdd(resource, true);
+            return scope;
+        }
 
         /// <summary>
         /// Creates a tensor segment from an array
@@ -164,10 +205,16 @@ namespace BrightData.LinearAlgebra
         public virtual INumericSegment<T> CreateSegment(uint size, Func<uint /* index */, T> initializer)
         {
             var ret = MemoryOwner<T>.Allocate((int)size, AllocationMode.Clear);
-            var ptr = ret.Span;
-            for (var i = 0; i < ptr.Length; i++)
-                ptr[i] = initializer((uint)i);
-            return new ArrayPoolTensorSegment<T>(ret);
+            try {
+                var ptr = ret.Span;
+                for (var i = 0; i < ptr.Length; i++)
+                    ptr[i] = initializer((uint)i);
+                return new ArrayPoolTensorSegment<T>(ret);
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
         /// <summary>

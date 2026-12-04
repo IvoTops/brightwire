@@ -74,6 +74,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="BrightWire.UnitTests" />
     <None Update="ThirdParty\Muon\LICENSE.txt" Pack="true" PackagePath="licenses/Muon.txt" />
+    <None Update="ThirdParty\KumoTabular\*.txt" Pack="true" PackagePath="licenses/KumoTabular/" />
   </ItemGroup>
 
 </Project>

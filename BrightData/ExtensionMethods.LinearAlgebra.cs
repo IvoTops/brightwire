@@ -528,15 +528,9 @@ namespace BrightData
         public static IReadOnlyVector<T>[] AllRowsAsReadOnly<T>(this IReadOnlyMatrix<T> matrix, bool makeCopy) where T: unmanaged, IBinaryFloatingPointIeee754<T>, IMinMaxValue<T>
         {
             var ret = new IReadOnlyVector<T>[matrix.RowCount];
-            if (makeCopy) {
-                var segment = new ReadOnlyTensorSegment<T>(matrix.ToArray());
-                for (uint i = 0; i < matrix.RowCount; i++)
-                    ret[i] = new ReadOnlyTensorSegmentWrapper<T>(segment, i, matrix.RowCount, matrix.ColumnCount).ToReadOnlyVector();
-            }
-            else {
-                for (uint i = 0; i < matrix.RowCount; i++)
-                    ret[i] = matrix.GetReadOnlyRow(i).ToReadOnlyVector();
-            }
+            var segment = makeCopy ? new ReadOnlyTensorSegment<T>(matrix.ToArray()) : matrix.ReadOnlySegment;
+            for (uint i = 0; i < matrix.RowCount; i++)
+                ret[i] = new ReadOnlyTensorSegmentWrapper<T>(segment, i, matrix.RowCount, matrix.ColumnCount).ToReadOnlyVector();
             return ret;
         }
 

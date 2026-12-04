@@ -181,11 +181,12 @@ namespace BrightWire.ExecutionGraph.Node.Attention
             var softmaxSegments = scores.SoftmaxPerRow();
 
             // Convert softmax segments back to matrix
-            var attentionWeights = _lap.CreateMatrix((uint)softmaxSegments.Length, softmaxSegments[0].Size, (i, j) => softmaxSegments[i][j]);
-
-            // Clean up the intermediate softmax vectors
-            foreach (var segment in softmaxSegments) {
-                segment.Dispose();
+            IMatrix<float> attentionWeights;
+            try {
+                attentionWeights = _lap.CreateMatrix((uint)softmaxSegments.Length, softmaxSegments[0].Size, (i, j) => softmaxSegments[i][j]);
+            }
+            finally {
+                foreach (var segment in softmaxSegments) segment.Dispose();
             }
 
             // attention = weights * V

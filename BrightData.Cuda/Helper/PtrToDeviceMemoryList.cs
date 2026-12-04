@@ -11,7 +11,8 @@ namespace BrightData.Cuda.Helper
 	    public PtrToDeviceMemoryList(IHaveDeviceMemory[] list)
 	    {
 		    _ptr = new CudaDeviceVariable<CuDevicePtr>(list.Length);
-		    _ptr.CopyToDevice(list.Select(d => d.Memory.DevicePointer).ToArray());
+            try { _ptr.CopyToDevice(list.Select(d => d.Memory.DevicePointer).ToArray()); }
+            catch { _ptr.Dispose(); throw; }
 	    }
 
         public CuDevicePtr DevicePointer => _ptr.DevicePointer;

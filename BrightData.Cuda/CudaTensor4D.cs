@@ -69,18 +69,13 @@ namespace BrightData.Cuda
         public override IVector<float> ColumnSums()
         {
             uint matrixSize = MatrixSize, tensorSize = TensorSize, depth = Depth, count = Count;
-            var ret = (CudaTensorSegment)Lap.CreateSegment(depth, true);
             var tensorMemory = Segment.GetDeviceMemoryPtr();
-            var retMemory = ret.DeviceMemory;
-            using var singleBlock = Provider.Allocate(count * matrixSize, null, true);
-
+            using var sums = Provider.AllocateOwned(depth, true);
             for (uint i = 0; i < count; i++) {
-                var tensorPtr = tensorMemory.Offset(i * tensorSize, tensorSize);
-                var retPtr = singleBlock.Offset(i * matrixSize, matrixSize);
-                using var columnSums = Provider.SumColumns(tensorPtr, matrixSize, depth, retPtr);
-                Provider.AddInPlace(retMemory, columnSums, depth, 1f, 1f);
+                var tensor = tensorMemory.Offset(i * tensorSize, tensorSize);
+                Provider.SumColumns(tensor, matrixSize, depth, sums);
             }
-            return Lap.CreateVector(ret);
+            return Lap.CreateVector(Lap.CreateCudaTensorSegment(sums));
         }
     }
 }

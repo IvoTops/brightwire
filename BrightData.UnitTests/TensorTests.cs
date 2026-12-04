@@ -864,6 +864,18 @@ namespace BrightData.UnitTests
         }
 
         [CudaFact]
+        public void Tensor4DColumnSumsWhenDepthExceedsMatrixSize()
+        {
+            var data = Enumerable.Range(0, 2)
+                .Select(_ => CheckCreateTensor(1, 1, 8, (i, j, k) => k + 1)).ToArray();
+            using var cpuTensor = _cpu.CreateTensor4D(data);
+            using var gpuTensor = _cuda.CreateTensor4D(data);
+            using var cpu = cpuTensor.ColumnSums();
+            using var gpu = gpuTensor.ColumnSums();
+            gpu.Segment.ToNewArray().Should().Equal(cpu.Segment.ToNewArray());
+        }
+
+        [CudaFact]
         public void Tensor4DColumnSums()
         {
             var data = Enumerable.Range(0, 5)

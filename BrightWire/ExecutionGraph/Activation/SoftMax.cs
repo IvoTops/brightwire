@@ -17,9 +17,8 @@ namespace BrightWire.ExecutionGraph.Activation
                 var lap = context.GetLinearAlgebraProvider();
                 var matrix = errorSignal.GetMatrix();
                 var rowList = matrix.SoftmaxDerivativePerRow(rows);
-                var ret = lap.CreateMatrixFromRows(rowList);
-                rowList.DisposeAll();
-                return errorSignal.ReplaceWith(ret);
+                try { return errorSignal.ReplaceWith(lap.CreateMatrixFromRows(rowList)); }
+                finally { rowList.DisposeAll(); }
             }
         }
 
@@ -28,9 +27,9 @@ namespace BrightWire.ExecutionGraph.Activation
             var lap = context.GetLinearAlgebraProvider();
             var input = signal.GetMatrix();
             var rowList = input.SoftmaxPerRow();
-            var output = lap.CreateMatrixFromRows(rowList);
-            foreach(var item in rowList)
+            foreach (var item in rowList)
                 lap.AddToScope(item);
+            var output = lap.CreateMatrixFromRows(rowList);
             return (this, signal.ReplaceWith(output), () => new Backpropagation(this, rowList));
         }
     }

@@ -13,17 +13,25 @@ namespace BrightData.Cuda.Helper
     {
         readonly CudaLinearAlgebraProvider _lap;
         readonly IDeviceMemoryPtr          _data;
+        int _disposed;
 
         CudaTensorDataCache(CudaLinearAlgebraProvider lap, ITensorDataProvider table, ReadOnlyMemory<float> tensorData)
         {
             // copy entire tensor block into CUDA device
             lap.BindThread();
             _data = new DeviceMemoryBlock(null, new CudaDeviceVariable<float>(tensorData.Length));
-            _data.CopyToDevice(tensorData.Span, 0);
-            _lap = lap;
+            _data.AddRef();
+            try {
+                _data.CopyToDevice(tensorData.Span, 0);
+                _lap = lap;
 
-            // update table to use new tensor mappers
-            table.SetTensorMappers(GetVectors, GetMatrices, Get3DTensors, Get4DTensors);
+                // update table to use new tensor mappers
+                table.SetTensorMappers(GetVectors, GetMatrices, Get3DTensors, Get4DTensors);
+            }
+            catch {
+                _data.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
@@ -40,6 +48,7 @@ namespace BrightData.Cuda.Helper
 
         ValueTask<ReadOnlyMemory<ReadOnlyVector<float>>> GetVectors(ReadOnlyMemory<DataRangeColumnType> block)
         {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
             var index = 0;
             var ret = new ReadOnlyVector<float>[block.Length];
             foreach (ref readonly var item in block.Span) {
@@ -52,6 +61,7 @@ namespace BrightData.Cuda.Helper
 
         ValueTask<ReadOnlyMemory<ReadOnlyMatrix<float>>> GetMatrices(ReadOnlyMemory<MatrixColumnType> block)
         {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
             var index = 0;
             var ret = new ReadOnlyMatrix<float>[block.Length];
             foreach (ref readonly var item in block.Span) {
@@ -64,6 +74,7 @@ namespace BrightData.Cuda.Helper
 
         ValueTask<ReadOnlyMemory<ReadOnlyTensor3D<float>>> Get3DTensors(ReadOnlyMemory<Tensor3DColumnType> block)
         {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
             var index = 0;
             var ret = new ReadOnlyTensor3D<float>[block.Length];
             foreach (ref readonly var item in block.Span) {
@@ -76,6 +87,7 @@ namespace BrightData.Cuda.Helper
 
         ValueTask<ReadOnlyMemory<ReadOnlyTensor4D<float>>> Get4DTensors(ReadOnlyMemory<Tensor4DColumnType> block)
         {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
             var index = 0;
             var ret = new ReadOnlyTensor4D<float>[block.Length];
             foreach (ref readonly var item in block.Span) {
@@ -90,7 +102,10 @@ namespace BrightData.Cuda.Helper
         public void Dispose()
         {
             GC.SuppressFinalize(this);
-            _data.Dispose();
+            if (System.Threading.Interlocked.Exchange(ref _disposed, 1) == 0) {
+                _lap.BindThread();
+                _data.Dispose();
+            }
         }
     }
 }

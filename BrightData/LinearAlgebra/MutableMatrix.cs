@@ -113,7 +113,7 @@ namespace BrightData.LinearAlgebra
         }
 
         /// <inheritdoc />
-        public ReadOnlySpan<T> GetRowSpan(uint rowIndex, ref SpanOwner<T> temp) => GetReadOnlyRow(rowIndex).GetSpan(ref temp, out var _);
+        public virtual ReadOnlySpan<T> GetRowSpan(uint rowIndex, ref SpanOwner<T> temp) => GetReadOnlyRow(rowIndex).GetSpan(ref temp, out _);
 
         /// <inheritdoc />
         public ReadOnlySpan<T> GetColumnSpan(uint columnIndex)

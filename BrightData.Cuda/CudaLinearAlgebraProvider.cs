@@ -20,14 +20,43 @@ namespace BrightData.Cuda
     /// </remarks>
     /// <param name="context">Bright data context</param>
     /// <param name="cuda">CUDA provider</param>
-    public unsafe class CudaLinearAlgebraProvider(BrightDataContext context, CudaProvider? cuda = null) : LinearAlgebraProvider<float>(context)
+    public unsafe partial class CudaLinearAlgebraProvider(BrightDataContext context, CudaProvider? cuda = null) : LinearAlgebraProvider<float>(context)
     {
+        /// <inheritdoc />
+        protected override void TransferRowBlocksCore(IMatrix<float> source, int firstSource, int sourceStep,
+            IMatrix<float> target, int firstTarget, int targetStep, int length, int blocks, bool add)
+        {
+            if (Provider.TransformerKernelsAvailable) {
+                int size = checked(length * blocks * (int)source.ColumnCount);
+                Provider.RunTransformer("RowBlocks", size, false, source.Segment.GetDevicePointer(), target.Segment.GetDevicePointer(),
+                    source.RowCount, target.RowCount, firstSource, sourceStep, firstTarget, targetStep, length, blocks, size, add ? 1 : 0);
+                return;
+            }
+            var src = source.Segment.GetDevicePointer() + DeviceMemoryBlockBase.Bytes(firstSource);
+            var dst = target.Segment.GetDevicePointer() + DeviceMemoryBlockBase.Bytes(firstTarget);
+            float alpha = 1, beta = add ? 1 : 0;
+            // Each GEAM copies a pitched rectangle. Choose the orientation with fewer launches.
+            bool byBlock = blocks <= source.ColumnCount;
+            int launches = byBlock ? blocks : (int)source.ColumnCount;
+            int columns = byBlock ? (int)source.ColumnCount : blocks;
+            int lda = byBlock ? (int)source.RowCount : sourceStep;
+            int ldc = byBlock ? (int)target.RowCount : targetStep;
+            for (int i = 0; i < launches; i++) {
+                var a = src + DeviceMemoryBlockBase.Bytes(i * (long)(byBlock ? sourceStep : source.RowCount));
+                var c = dst + DeviceMemoryBlockBase.Bytes(i * (long)(byBlock ? targetStep : target.RowCount));
+                CudaBlasNativeMethods.cublasSgeam(Provider.Blas, Operation.NonTranspose, Operation.NonTranspose,
+                    length, columns, ref alpha, a, lda, ref beta, c, ldc, c, ldc).CheckResult();
+            }
+        }
+
+        int _disposed;
+
         /// <inheritdoc />
         public override void Dispose()
         {
             GC.SuppressFinalize(this);
-            base.Dispose();
-            Provider.Dispose();
+            if (System.Threading.Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            Provider.ReleaseWrapper(base.Dispose);
 
 #if DEBUG
             var trackedBlocks = new HashSet<IDeviceMemoryPtr>();
@@ -66,32 +95,29 @@ namespace BrightData.Cuda
         /// <summary>
         /// CUDA provider
         /// </summary>
-        public CudaProvider Provider { get; } = cuda ?? context.CreateCudaProvider();
+        public CudaProvider Provider { get; } = (cuda ?? context.CreateCudaProvider()).AcquireWrapper();
 
         /// <inheritdoc />
         public override INumericSegment<float> CreateSegment(params float[] data)
         {
+            return Upload(data);
+        }
+
+        CudaTensorSegment Upload(ReadOnlySpan<float> data)
+        {
             var deviceMemory = Provider.Allocate((uint)data.Length);
-            deviceMemory.CopyToDevice(data);
-            return new CudaTensorSegment(deviceMemory, Provider);
+            try {
+                deviceMemory.CopyToDevice(data, 0);
+                return CreateCudaTensorSegment(deviceMemory);
+            }
+            catch {
+                deviceMemory.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
-        public override INumericSegment<float> CreateSegment(IReadOnlyNumericSegment<float> segment)
-        {
-            var deviceMemory = Provider.Allocate(segment.Size);
-            var temp = SpanOwner<float>.Empty;
-            var wasTempUsed = false;
-            try {
-                var span = segment.GetSpan(ref temp, out wasTempUsed);
-                deviceMemory.CopyToDevice(span, 0);
-            }
-            finally {
-                if (wasTempUsed)
-                    temp.Dispose();
-            }
-            return new CudaTensorSegment(deviceMemory, Provider);
-        }
+        public override INumericSegment<float> CreateSegment(IReadOnlyNumericSegment<float> segment) => CopyToDevice(segment);
 
         internal CudaTensorSegment CreateCudaTensorSegment(IDeviceMemoryPtr ptr) => new(ptr, Provider);
 
@@ -103,14 +129,9 @@ namespace BrightData.Cuda
         {
             using var buffer = SpanOwner<float>.Allocate((int)size);
             var span = buffer.Span;
-            fixed (float* ptr = span) {
-                var p = ptr;
-                for (uint i = 0; i < size; i++)
-                    *p++ = initializer(i);
-                var deviceMemory = Provider.Allocate(size);
-                deviceMemory.CopyToDevice(ptr, 0, 0, size);
-                return CreateCudaTensorSegment(deviceMemory);
-            }
+            for (int i = 0; i < span.Length; i++)
+                span[i] = initializer((uint)i);
+            return Upload(span);
         }
                                                                                                                                                                 
         /// <inheritdoc />
@@ -137,7 +158,7 @@ namespace BrightData.Cuda
                         *p++ = initializer(i, j);
                 }
 
-                var deviceMemory = Provider.Allocate(size);
+                using var deviceMemory = Provider.AllocateOwned(size);
                 deviceMemory.CopyToDevice(ptr, 0, 0, size);
                 return CreateMatrix(rowCount, columnCount, CreateCudaTensorSegment(deviceMemory));
             }
@@ -148,8 +169,14 @@ namespace BrightData.Cuda
         {
             if (CudaTensorSegment.IsCuda(segment, out var cudaSegment)) {
                 var ret = (CudaTensorSegment)CreateSegment(segment.Size, false);
-                ret.DeviceMemory.CopyToDevice(cudaSegment.DeviceMemory);
-                return ret;
+                try {
+                    ret.DeviceMemory.CopyToDevice(cudaSegment.DeviceMemory);
+                    return ret;
+                }
+                catch {
+                    ret.Dispose();
+                    throw;
+                }
             }
             return CopyToDevice(segment);
         }
@@ -170,16 +197,12 @@ namespace BrightData.Cuda
 
         CudaTensorSegment CopyToDevice(IReadOnlyNumericSegment<float> segment)
         {
-            var deviceMemory = Provider.Allocate(segment.Size);
             var temp = SpanOwner<float>.Empty;
-            var span = segment.GetSpan(ref temp, out var wasTempUsed);
             try {
-                deviceMemory.CopyToDevice(span, 0);
-                return CreateCudaTensorSegment(deviceMemory);
+                return Upload(segment.GetSpan(ref temp, out _));
             }
             finally {
-                if (wasTempUsed)
-                    temp.Dispose();
+                temp.Dispose();
             }
         }
 
@@ -195,9 +218,15 @@ namespace BrightData.Cuda
         public override INumericSegment<float> Add(IReadOnlyNumericSegment<float> tensor, float scalar)
         {
             var ret = (CudaTensorSegment)CreateSegment(tensor.Size, false);
-            Provider.MemSet(ret.DeviceMemory, scalar, ret.Size);
-            Provider.AddInPlace(ret.DeviceMemory, tensor.GetDeviceMemoryPtr(), tensor.Size, 1f, 1f);
-            return ret;
+            try {
+                Provider.MemSet(ret.DeviceMemory, scalar, ret.Size);
+                Provider.AddInPlace(ret.DeviceMemory, tensor.GetDeviceMemoryPtr(), tensor.Size, 1f, 1f);
+                return ret;
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
@@ -205,11 +234,17 @@ namespace BrightData.Cuda
         {
             var size = GetSize(tensor, tensor2);
             var ret = (CudaTensorSegment)CreateSegment(size, false);
-            ret.DeviceMemory.CopyToDevice(tensor2.GetDeviceMemoryPtr());
+            try {
+                ret.DeviceMemory.CopyToDevice(tensor2.GetDeviceMemoryPtr());
 
-            float alpha = 1;
-            CudaBlasNativeMethods.cublasSaxpy_v2_64(Provider.Blas, size, ref alpha, tensor.GetDevicePointer(), 1, ret.DeviceMemory.DevicePointer, 1).CheckResult();
-            return ret;
+                float alpha = 1;
+                CudaBlasNativeMethods.cublasSaxpy_v2_64(Provider.Blas, size, ref alpha, tensor.GetDevicePointer(), 1, ret.DeviceMemory.DevicePointer, 1).CheckResult();
+                return ret;
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
@@ -231,9 +266,15 @@ namespace BrightData.Cuda
         {
             var size = GetSize(tensor, tensor2);
             var ret = (CudaTensorSegment)CreateSegment(size, false);
-            ret.DeviceMemory.CopyToDevice(tensor.GetDeviceMemoryPtr());
-            Provider.AddInPlace(ret.DeviceMemory, tensor2.GetDeviceMemoryPtr(), size, coefficient1, coefficient2);
-            return ret;
+            try {
+                ret.DeviceMemory.CopyToDevice(tensor.GetDeviceMemoryPtr());
+                Provider.AddInPlace(ret.DeviceMemory, tensor2.GetDeviceMemoryPtr(), size, coefficient1, coefficient2);
+                return ret;
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
@@ -289,9 +330,15 @@ namespace BrightData.Cuda
         public override INumericSegment<float> Multiply(IReadOnlyNumericSegment<float> target, float scalar)
         {
             var ret = (CudaTensorSegment)CreateSegment(target.Size, false);
-            ret.DeviceMemory.CopyToDevice(target.GetDeviceMemoryPtr());
-            Provider.ScaleInPlace(ret.DeviceMemory, ret.Size, scalar);
-            return ret;
+            try {
+                ret.DeviceMemory.CopyToDevice(target.GetDeviceMemoryPtr());
+                Provider.ScaleInPlace(ret.DeviceMemory, ret.Size, scalar);
+                return ret;
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
@@ -307,10 +354,16 @@ namespace BrightData.Cuda
         {
             var size = GetSize(tensor1, tensor2);
             var ret = (CudaTensorSegment)CreateSegment(size, false);
-            ret.DeviceMemory.CopyToDevice(tensor1.GetDeviceMemoryPtr());
-            var alpha = -1f;
-            CudaBlasNativeMethods.cublasSaxpy_v2(Provider.Blas, (int)size, ref alpha, tensor2.GetDevicePointer(), 1, ret.DeviceMemory.DevicePointer, 1).CheckResult();
-            return ret;
+            try {
+                ret.DeviceMemory.CopyToDevice(tensor1.GetDeviceMemoryPtr());
+                var alpha = -1f;
+                CudaBlasNativeMethods.cublasSaxpy_v2(Provider.Blas, (int)size, ref alpha, tensor2.GetDevicePointer(), 1, ret.DeviceMemory.DevicePointer, 1).CheckResult();
+                return ret;
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
@@ -326,9 +379,15 @@ namespace BrightData.Cuda
         {
             var size = GetSize(tensor1, tensor2);
             var ret = (CudaTensorSegment)CreateSegment(size, false);
-            ret.DeviceMemory.CopyToDevice(tensor1.GetDeviceMemoryPtr());
-            Provider.SubtractInPlace(ret.DeviceMemory, tensor2.GetDeviceMemoryPtr(), size, coefficient1, coefficient2);
-            return ret;
+            try {
+                ret.DeviceMemory.CopyToDevice(tensor1.GetDeviceMemoryPtr());
+                Provider.SubtractInPlace(ret.DeviceMemory, tensor2.GetDeviceMemoryPtr(), size, coefficient1, coefficient2);
+                return ret;
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
@@ -437,10 +496,16 @@ namespace BrightData.Cuda
             const float softmaxThreshold = 1e-6f;
             var max = Provider.FindMinAndMax(ptr, ptr.Size, stride, stream).Max;
             var softmax = Provider.SoftmaxVector(ptr, ptr.Size, max, stride, stream);
-            var softmaxSum = Provider.SumValues(softmax, ptr.Size, 1, stream);
-            if (softmaxSum > softmaxThreshold)
-                Provider.ScaleInPlace(softmax, softmax.Size, 1f / softmaxSum, 1, stream);
-            return CreateCudaTensorSegment(softmax);
+            try {
+                var softmaxSum = Provider.SumValues(softmax, ptr.Size, 1, stream);
+                if (softmaxSum > softmaxThreshold)
+                    Provider.ScaleInPlace(softmax, softmax.Size, 1f / softmaxSum, 1, stream);
+                return CreateCudaTensorSegment(softmax);
+            }
+            catch {
+                softmax.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
@@ -462,9 +527,8 @@ namespace BrightData.Cuda
         {
             var size = GetSize(target, other);
             var ptr = target.GetDeviceMemoryPtr();
-            var temp = Provider.PointwiseDivide(ptr, other.GetDeviceMemoryPtr(), size);
+            using var temp = Provider.PointwiseDivide(ptr, other.GetDeviceMemoryPtr(), size);
             ptr.CopyToDevice(temp);
-            temp.Release();
         }
 
         /// <inheritdoc />
@@ -478,9 +542,8 @@ namespace BrightData.Cuda
         {
             var size = GetSize(target, other);
             var ptr = target.GetDeviceMemoryPtr();
-            var temp = Provider.PointwiseMultiply(ptr, other.GetDeviceMemoryPtr(), size);
+            using var temp = Provider.PointwiseMultiply(ptr, other.GetDeviceMemoryPtr(), size);
             ptr.CopyToDevice(temp);
-            temp.Release();
         }
 
         /// <inheritdoc />
@@ -544,11 +607,11 @@ namespace BrightData.Cuda
 
             if (allAreCuda) {
                 var devicePointers = GetDevicePointers(cudaSegmentList);
-                var ret = (CudaTensorSegment)CreateSegment(rows * columns, false);
+                using var values = Provider.AllocateOwned(checked(rows * columns));
                 using var devicePtr = new CudaDeviceVariable<CuDevicePtr>(columns);
                 devicePtr.CopyToDevice(devicePointers);
-                Provider.CopyToMatrixColumns(rows, columns, devicePtr, ret.DeviceMemory);
-                return CreateMatrix(rows, columns, ret);
+                Provider.CopyToMatrixColumns(rows, columns, devicePtr, values);
+                return CreateMatrix(rows, columns, CreateCudaTensorSegment(values));
             }
 
             var size = rows * columns;
@@ -558,7 +621,7 @@ namespace BrightData.Cuda
                 for (uint j = 0; j < columns; j++)
                 for (uint i = 0; i < rows; i++)
                     *p++ = vectorColumns[(int)j][i];
-                var deviceMemory = Provider.Allocate(size);
+                using var deviceMemory = Provider.AllocateOwned(size);
                 deviceMemory.CopyToDevice(ptr, 0, 0, size);
                 return CreateMatrix(rows, columns, CreateCudaTensorSegment(deviceMemory));
             }
@@ -583,11 +646,11 @@ namespace BrightData.Cuda
 
             if (allAreCuda) {
                 var devicePointers = GetDevicePointers(cudaSegmentList);
-                var ret = (CudaTensorSegment)CreateSegment(rows * columns, false);
+                using var values = Provider.AllocateOwned(checked(rows * columns));
                 using var devicePtr = new CudaDeviceVariable<CuDevicePtr>(columns);
                 devicePtr.CopyToDevice(devicePointers);
-                Provider.CopyToMatrixColumns(rows, columns, devicePtr, ret.DeviceMemory);
-                return CreateMatrix(rows, columns, ret);
+                Provider.CopyToMatrixColumns(rows, columns, devicePtr, values);
+                return CreateMatrix(rows, columns, CreateCudaTensorSegment(values));
             }
 
             var size = rows * columns;
@@ -597,7 +660,7 @@ namespace BrightData.Cuda
                 for (uint j = 0; j < columns; j++)
                 for (uint i = 0; i < rows; i++)
                     *p++ = vectorColumns[(int)j][i];
-                var deviceMemory = Provider.Allocate(size);
+                using var deviceMemory = Provider.AllocateOwned(size);
                 deviceMemory.CopyToDevice(ptr, 0, 0, size);
                 return CreateMatrix(rows, columns, CreateCudaTensorSegment(deviceMemory));
             }
@@ -615,7 +678,7 @@ namespace BrightData.Cuda
                 for (uint j = 0; j < columns; j++)
                 for (uint i = 0; i < rows; i++)
                     *p++ = columnSpan[(int)j][i];
-                var deviceMemory = Provider.Allocate(size);
+                using var deviceMemory = Provider.AllocateOwned(size);
                 deviceMemory.CopyToDevice(ptr, 0, 0, size);
                 return CreateMatrix(rows, columns, CreateCudaTensorSegment(deviceMemory));
             }
@@ -640,11 +703,11 @@ namespace BrightData.Cuda
 
             if (allAreCuda) {
                 var devicePointers = GetDevicePointers(cudaSegmentList);
-                var ret = (CudaTensorSegment)CreateSegment(rows * columns, false);
+                using var values = Provider.AllocateOwned(checked(rows * columns));
                 using var devicePtr = new CudaDeviceVariable<CuDevicePtr>(rows);
                 devicePtr.CopyToDevice(devicePointers);
-                Provider.CopyToMatrixRows(rows, columns, devicePtr, ret.DeviceMemory);
-                return CreateMatrix(rows, columns, ret);
+                Provider.CopyToMatrixRows(rows, columns, devicePtr, values);
+                return CreateMatrix(rows, columns, CreateCudaTensorSegment(values));
             }
 
             // allocate a single block
@@ -655,7 +718,7 @@ namespace BrightData.Cuda
                 for (uint j = 0; j < columns; j++)
                 for (uint i = 0; i < rows; i++)
                     *p++ = vectorRows[(int)i][j];
-                var deviceMemory = Provider.Allocate(size);
+                using var deviceMemory = Provider.AllocateOwned(size);
                 deviceMemory.CopyToDevice(ptr, 0, 0, size);
                 return CreateMatrix(rows, columns, CreateCudaTensorSegment(deviceMemory));
             }
@@ -680,11 +743,11 @@ namespace BrightData.Cuda
 
             if (allAreCuda) {
                 var devicePointers = GetDevicePointers(cudaSegmentList);
-                var ret = (CudaTensorSegment)CreateSegment(rows * columns, false);
+                using var values = Provider.AllocateOwned(checked(rows * columns));
                 using var devicePtr = new CudaDeviceVariable<CuDevicePtr>(rows);
                 devicePtr.CopyToDevice(devicePointers);
-                Provider.CopyToMatrixRows(rows, columns, devicePtr, ret.DeviceMemory);
-                return CreateMatrix(rows, columns, ret);
+                Provider.CopyToMatrixRows(rows, columns, devicePtr, values);
+                return CreateMatrix(rows, columns, CreateCudaTensorSegment(values));
             }
 
             // allocate a single block
@@ -695,7 +758,7 @@ namespace BrightData.Cuda
                 for (uint j = 0; j < columns; j++)
                     for (uint i = 0; i < rows; i++)
                         *p++ = vectorRows[(int)i][j];
-                var deviceMemory = Provider.Allocate(size);
+                using var deviceMemory = Provider.AllocateOwned(size);
                 deviceMemory.CopyToDevice(ptr, 0, 0, size);
                 return CreateMatrix(rows, columns, CreateCudaTensorSegment(deviceMemory));
             }
@@ -713,7 +776,7 @@ namespace BrightData.Cuda
                 for (uint j = 0; j < columns; j++)
                 for (uint i = 0; i < rows; i++)
                     *p++ = rowSpan[(int)i][j];
-                var deviceMemory = Provider.Allocate(size);
+                using var deviceMemory = Provider.AllocateOwned(size);
                 deviceMemory.CopyToDevice(ptr, 0, 0, size);
                 return CreateMatrix(rows, columns, CreateCudaTensorSegment(deviceMemory));
             }
@@ -740,13 +803,13 @@ namespace BrightData.Cuda
             var size = vectors[0].Size;
             var rows = (uint)compareTo.Count;
             var columns = (uint)vectors.Count;
-            var ret = Provider.Allocate(rows * columns, null, true);
+            using var ret = Provider.AllocateOwned(rows * columns, true);
 
             using (var vectorPtr = new PtrToDeviceMemoryList([.. vectors.Cast<IHaveDeviceMemory>()]))
             using (var compareToPtr = new PtrToDeviceMemoryList([.. compareTo.Cast<IHaveDeviceMemory>()])) {
                 if (distanceMetric == DistanceMetric.Cosine) {
-                    var aa = Provider.Allocate(rows * columns, null, true);
-                    var bb = Provider.Allocate(rows * columns, null, true);
+                    using var aa = Provider.AllocateOwned(rows * columns, true);
+                    using var bb = Provider.AllocateOwned(rows * columns, true);
                     Provider.MultiCosine(size, columns, rows,
                         vectorPtr.DevicePointer,
                         compareToPtr.DevicePointer,
@@ -791,13 +854,13 @@ namespace BrightData.Cuda
 
             var size = vector.Size;
             var numVectors = (uint)compareTo.Count;
-            var ret = Provider.Allocate(numVectors, null, true);
+            using var ret = Provider.AllocateOwned(numVectors, true);
 
             var vectorPtr = (IHaveDeviceMemory)vector;
             using (var compareToPtr = new PtrToDeviceMemoryList(compareTo.Cast<IHaveDeviceMemory>().ToArray())) {
                 if (distanceMetric == DistanceMetric.Cosine) {
-                    var aa = Provider.Allocate(numVectors, null, true);
-                    var bb = Provider.Allocate(numVectors, null, true);
+                    using var aa = Provider.AllocateOwned(numVectors, true);
+                    using var bb = Provider.AllocateOwned(numVectors, true);
                     Provider.CosineDistances(size, numVectors,
                         vectorPtr.Memory.DevicePointer,
                         compareToPtr.DevicePointer,
@@ -844,10 +907,15 @@ namespace BrightData.Cuda
         {
             var ptr = segment.GetDeviceMemoryPtr();
             var ret = Provider.Allocate(size);
-            var status = CudaBlasNativeMethods.cublasScopy_v2(Provider.Blas, (int)size, ptr.DevicePointer + DeviceMemoryBlockBase.Bytes(offset), (int)stride, ret.DevicePointer, 1);
-            if (status != CuBlasStatus.Success)
-                throw new CudaBlasException(status);
-            return new(ret, Provider);
+            try {
+                CudaBlasNativeMethods.cublasScopy_v2(Provider.Blas, (int)size, ptr.DevicePointer + DeviceMemoryBlockBase.Bytes(offset),
+                    (int)stride, ret.DevicePointer, 1).CheckResult();
+                return new(ret, Provider);
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
@@ -861,17 +929,18 @@ namespace BrightData.Cuda
         {
             var index = 0;
             var ret = new INumericSegment<float>[segments.Count];
+            try {
+                foreach (var segment in segments) {
+                    var (ptr, stride) = segment.GetDeviceMemory();
+                    ret[index++] = Softmax(ptr, stride/*, &stream*/);
+                }
 
-            //var stream = new CuStream();
-            //DriverApiNativeMethods.Streams.cuStreamCreate(ref stream, CuStreamFlags.Default).CheckResult();
-            foreach (var segment in segments) {
-                var (ptr, stride) = segment.GetDeviceMemory();
-                ret[index++] = Softmax(ptr, stride/*, &stream*/);
+                return ret;
             }
-
-            //DriverApiNativeMethods.Streams.cuStreamSynchronize(stream);
-            //DriverApiNativeMethods.Streams.cuStreamDestroy_v2(stream).CheckResult();
-            return ret;
+            catch {
+                foreach (var item in ret) item?.Dispose();
+                throw;
+            }
         }
 
         /// <inheritdoc />
@@ -879,11 +948,17 @@ namespace BrightData.Cuda
         {
             var index = 0;
             var ret = new IMatrix<float>[segments.Length];
-            foreach (var segment in segments) {
-                var (ptr, stride) = segment.GetDeviceMemory();
-                ret[index++] = SoftmaxDerivative(ptr, stride);
+            try {
+                foreach (var segment in segments) {
+                    var (ptr, stride) = segment.GetDeviceMemory();
+                    ret[index++] = SoftmaxDerivative(ptr, stride);
+                }
+                return ret;
             }
-            return ret;
+            catch {
+                foreach (var item in ret) item?.Dispose();
+                throw;
+            }
         }
 
         //public override IVector[] SoftmaxPerRow(IMatrix matrix)

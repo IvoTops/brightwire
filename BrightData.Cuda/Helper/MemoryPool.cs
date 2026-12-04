@@ -1,5 +1,5 @@
 ﻿using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using BrightData.Cuda.CudaToolkit;
 using BrightData.Cuda.CudaToolkit.Types;
 
@@ -10,15 +10,20 @@ namespace BrightData.Cuda.Helper
     /// </summary>
     public class MemoryPool : IDisposable
     {
-        readonly ConcurrentDictionary<ulong, ConcurrentStack<CuDevicePtr>> _memoryPool = new();
+        readonly Dictionary<ulong, Stack<CuDevicePtr>> _memoryPool = new();
+        bool _disposed;
 
         /// <inheritdoc />
         public void Dispose()
         {
             GC.SuppressFinalize(this);
-            foreach (var block in _memoryPool.Values) {
-                foreach (var ptr in block)
-                    DriverApiNativeMethods.MemoryManagement.cuMemFree_v2(ptr);
+            lock (_memoryPool) {
+                if (_disposed) return;
+                _disposed = true;
+                foreach (var block in _memoryPool.Values)
+                    foreach (var ptr in block)
+                        DriverApiNativeMethods.MemoryManagement.cuMemFree_v2(ptr);
+                _memoryPool.Clear();
             }
         }
 
@@ -30,10 +35,13 @@ namespace BrightData.Cuda.Helper
         /// <exception cref="CudaException"></exception>
         public CuDevicePtr GetPtr(ulong sizeInBytes)
         {
-            if (_memoryPool.TryGetValue(sizeInBytes, out var block) && block.TryPop(out var ret))
-                return ret;
+            lock (_memoryPool) {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_memoryPool.TryGetValue(sizeInBytes, out var block) && block.TryPop(out var cached))
+                    return cached;
+            }
 
-            ret = new CuDevicePtr();
+            var ret = new CuDevicePtr();
             var status = DriverApiNativeMethods.MemoryManagement.cuMemAlloc_v2(ref ret, sizeInBytes);
             if (status != CuResult.Success)
                 throw new CudaException(status);
@@ -53,7 +61,18 @@ namespace BrightData.Cuda.Helper
         /// </summary>
         /// <param name="sizeInBytes">Size in bytes (64 bits: a block can be 4 GiB or more)</param>
         /// <param name="ptr"></param>
-        public void Recycle(ulong sizeInBytes, CuDevicePtr ptr) => GetBlock(sizeInBytes).Push(ptr);
+        public void Recycle(ulong sizeInBytes, CuDevicePtr ptr)
+        {
+            lock (_memoryPool) {
+                if (_disposed) {
+                    DriverApiNativeMethods.MemoryManagement.cuMemFree_v2(ptr);
+                    return;
+                }
+                if (!_memoryPool.TryGetValue(sizeInBytes, out var block))
+                    _memoryPool.Add(sizeInBytes, block = new());
+                block.Push(ptr);
+            }
+        }
 
         /// <summary>
         /// Recycles a memory block (the 32 bit signature kept for compiled callers: forwards to the 64 bit one)
@@ -62,6 +81,5 @@ namespace BrightData.Cuda.Helper
         /// <param name="ptr"></param>
         public void Recycle(uint sizeInBytes, CuDevicePtr ptr) => Recycle((ulong)sizeInBytes, ptr);
 
-        ConcurrentStack<CuDevicePtr> GetBlock(ulong sizeInBytes) => _memoryPool.AddOrUpdate(sizeInBytes, _ => new(), (_, existing) => existing);
     }
 }

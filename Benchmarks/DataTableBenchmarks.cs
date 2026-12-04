@@ -19,6 +19,14 @@ namespace Benchmarks
             _housePricesDataTable = Assembly.GetExecutingAssembly().GetManifestResourceStream("Benchmarks.Data.house-price.dat") ?? throw new InvalidOperationException("Not able to find embedded resource");
         }
 
+        [GlobalCleanup]
+        public void GlobalCleanup()
+        {
+            _housePricesParquet?.Dispose();
+            _housePricesDataTable?.Dispose();
+            _dataContext?.Dispose();
+        }
+
         public async Task SaveDataTable(string outputPath)
         {
             using var dataTable = await _dataContext.LoadParquetDataTableFromStream(_housePricesParquet);

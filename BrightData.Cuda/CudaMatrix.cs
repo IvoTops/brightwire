@@ -4,6 +4,7 @@ using BrightData.Cuda.CudaToolkit.Types;
 using BrightData.Cuda.CudaToolkit;
 using BrightData.LinearAlgebra;
 using System.Linq;
+using CommunityToolkit.HighPerformance.Buffers;
 
 namespace BrightData.Cuda
 {
@@ -39,9 +40,16 @@ namespace BrightData.Cuda
         public override IReadOnlyNumericSegment<float> GetReadOnlyRow(uint index) => Lap.GetNonContinuousSegment(Segment, index, RowCount, ColumnCount);
 
         /// <inheritdoc />
+        public override System.ReadOnlySpan<float> GetRowSpan(uint rowIndex, ref SpanOwner<float> temp)
+        {
+            using var row = GetReadOnlyRow(rowIndex);
+            return row.GetSpan(ref temp, out _);
+        }
+
+        /// <inheritdoc />
         public override IMatrix<float> Transpose()
         {
-            var ret = Provider.Allocate(RowCount * ColumnCount);
+            using var ret = Provider.AllocateOwned(RowCount * ColumnCount);
             float alpha = 1.0f, beta = 0.0f;
             CudaBlasNativeMethods.cublasSgeam(Provider.Blas,
                 Operation.Transpose,
@@ -63,19 +71,21 @@ namespace BrightData.Cuda
         /// <inheritdoc />
         public override IVector<float> Multiply(IVector<float> vector)
         {
+            if (vector.Size != ColumnCount)
+                throw new System.ArgumentException("Matrix columns must match the vector length", nameof(vector));
             var (ptr, stride) = vector.Segment.GetDeviceMemory();
             var matrixPtr = Segment.GetDeviceMemoryPtr();
-            var size = (int)ptr.Size;
+            int rows = checked((int)RowCount);
             float alpha = 1.0f, beta = 0f;
 
-            var result = Provider.Allocate((uint)size);
+            using var result = Provider.AllocateOwned(RowCount);
             CudaBlasNativeMethods.cublasSgemv_v2(Provider.Blas,
                 Operation.NonTranspose,
-                size,
+                rows,
                 (int)ColumnCount,
                 ref alpha,
                 matrixPtr.DevicePointer,
-                size,
+                rows,
                 ptr.DevicePointer,
                 (int)stride,
                 ref beta,
@@ -89,35 +99,41 @@ namespace BrightData.Cuda
         public override INumericSegment<float>[] SoftmaxDerivativePerRow(IReadOnlyNumericSegment<float>[] rows)
         {
             uint size = rows[0].Size, rowCount = RowCount;
-            var derivatives = Lap.MultiSoftmaxDerivative(rows);
-            using var singleBlock = Provider.Allocate(size * rowCount);
+            using var singleBlock = Provider.AllocateOwned(checked(size * rowCount));
             var ret = new INumericSegment<float>[rowCount];
+            var derivatives = Lap.MultiSoftmaxDerivative(rows);
+            try {
+                for (uint i = 0; i < rowCount; i++) {
+                    var derivative = derivatives[i];
+                    var derivativePtr = derivative.Segment.GetDeviceMemoryPtr();
+                    var (ptr, stride) = GetRow(i).GetDeviceMemory();
 
-            for (uint i = 0; i < rowCount; i++) {
-                using var derivative = derivatives[i];
-                var derivativePtr = derivative.Segment.GetDeviceMemoryPtr();
-                var (ptr, stride) = GetRow(i).GetDeviceMemory();
-
-                float alpha = 1.0f, beta = 0f;
-                var result = singleBlock.Offset(i * size, size);
-                CudaBlasNativeMethods.cublasSgemv_v2(Provider.Blas,
-                    Operation.NonTranspose,
-                    (int)size,
-                    (int)size,
-                    ref alpha,
-                    derivativePtr.DevicePointer,
-                    (int)size,
-                    ptr.DevicePointer,
-                    (int)stride,
-                    ref beta,
-                    result.DevicePointer,
-                    1
-                ).CheckResult();
-                ret[i] = Lap.CreateCudaTensorSegment(result);
-                result.AddRef();
+                    float alpha = 1.0f, beta = 0f;
+                    var result = CudaProvider.Offset(singleBlock, i * size, size, retain: true);
+                    ret[i] = Lap.CreateCudaTensorSegment(result);
+                    CudaBlasNativeMethods.cublasSgemv_v2(Provider.Blas,
+                        Operation.NonTranspose,
+                        (int)size,
+                        (int)size,
+                        ref alpha,
+                        derivativePtr.DevicePointer,
+                        (int)size,
+                        ptr.DevicePointer,
+                        (int)stride,
+                        ref beta,
+                        result.DevicePointer,
+                        1
+                    ).CheckResult();
+                }
+                return ret;
             }
-
-            return ret;
+            catch {
+                foreach (var row in ret) row?.Dispose();
+                throw;
+            }
+            finally {
+                foreach (var derivative in derivatives) derivative.Dispose();
+            }
         }
 
         /// <inheritdoc />
@@ -155,7 +171,7 @@ namespace BrightData.Cuda
         {
             uint offset = 0;
             var indices = columnIndices.ToList();
-            var ret = Provider.Allocate(RowCount * (uint)indices.Count);
+            using var ret = Provider.AllocateOwned(RowCount * (uint)indices.Count);
             foreach (var item in indices) {
                 ret.DeviceVariable.CopyToDevice(Segment.GetDeviceVariable(), Helper.DeviceMemoryBlockBase.Bytes((long)item * RowCount), Helper.DeviceMemoryBlockBase.Bytes(offset), Helper.DeviceMemoryBlockBase.Bytes(RowCount));
                 offset += RowCount;
@@ -168,7 +184,7 @@ namespace BrightData.Cuda
         {
             int offset = 0;
             var indices = rowIndices.ToList();
-            var ret = Provider.Allocate(ColumnCount * (uint)indices.Count);
+            using var ret = Provider.AllocateOwned(ColumnCount * (uint)indices.Count);
             foreach (var item in indices) {
                 CudaBlasNativeMethods.cublasScopy_v2(Provider.Blas,
                     n: (int)ColumnCount,
@@ -185,7 +201,7 @@ namespace BrightData.Cuda
         /// <inheritdoc />
         public override IMatrix<float> Multiply(IMatrix<float> other)
         {
-            var ret = Provider.Allocate(RowCount * other.ColumnCount);
+            using var ret = Provider.AllocateOwned(RowCount * other.ColumnCount);
             int rowsA = (int)RowCount, columnsARowsB = (int)ColumnCount, columnsB = (int)other.ColumnCount;
 
             float alpha = 1.0f, beta = 0.0f;
@@ -210,7 +226,7 @@ namespace BrightData.Cuda
         /// <inheritdoc />
         public override IMatrix<float> TransposeAndMultiply(IMatrix<float> other)
         {
-            var ret = Provider.Allocate(RowCount * other.RowCount);
+            using var ret = Provider.AllocateOwned(RowCount * other.RowCount);
             int rowsA = (int)RowCount, columnsARowsB = (int)ColumnCount, rowsB = (int)other.RowCount;
 
             float alpha = 1.0f, beta = 0.0f;
@@ -235,7 +251,7 @@ namespace BrightData.Cuda
         /// <inheritdoc />
         public override IMatrix<float> TransposeThisAndMultiply(IMatrix<float> other)
         {
-            var ret = Provider.Allocate(ColumnCount * other.ColumnCount);
+            using var ret = Provider.AllocateOwned(ColumnCount * other.ColumnCount);
             int rowsA = (int)RowCount, columnsA = (int)ColumnCount, columnsB = (int)other.ColumnCount, rowsB = (int)other.RowCount;
 
             float alpha = 1.0f, beta = 0.0f;
@@ -290,62 +306,44 @@ namespace BrightData.Cuda
             CudaSolveNativeMethods.Dense.cusolverDnSgesvd_bufferSize(solver, (int)rows, (int)columns, ref bufferSize);
             var mn = System.Math.Min(rows, columns);
 
-            // allocate output buffers
-            var s = Provider.Allocate(mn);
-            var u = Provider.Allocate(rows * rows);
-            var vt = Provider.Allocate(columns * columns);
-
-            // call cusolver to find the SVD
-            try {
-                var buffer = Provider.Allocate((uint)bufferSize);
-                var rwork = Provider.Allocate(mn);
-                var a = Provider.Allocate(rows * columns);
-                try {
-                    using var devInfo = new CudaDeviceVariable<int>(1);
-                    a.CopyToDevice(Segment.GetDeviceMemoryPtr());
-                    CudaSolveNativeMethods.Dense.cusolverDnSgesvd(solver,
-                        'A',
-                        'A',
-                        (int)rows,
-                        (int)columns,
-                        a.DevicePointer,
-                        (int)rows,
-                        s.DevicePointer,
-                        u.DevicePointer,
-                        (int)rows,
-                        vt.DevicePointer,
-                        (int)columns,
-                        buffer.DevicePointer,
-                        bufferSize,
-                        rwork.DevicePointer,
-                        devInfo.DevicePointer
-                    );
-                    return (
-                        Lap.CreateMatrix(rows, rows, Lap.CreateCudaTensorSegment(u)),
-                        Lap.CreateVector(Lap.CreateCudaTensorSegment(s)),
-                        Lap.CreateMatrix(columns, columns, Lap.CreateCudaTensorSegment(vt))
-                    );
-                }
-                finally {
-                    buffer.Release();
-                    rwork.Release();
-                    a.Release();
-                }
-            }
-            catch {
-                s.Release();
-                u.Release();
-                vt.Release();
-                throw;
-            }
+            using var s = Provider.AllocateOwned(mn);
+            using var u = Provider.AllocateOwned(checked(rows * rows));
+            using var vt = Provider.AllocateOwned(checked(columns * columns));
+            using var buffer = Provider.Allocate((uint)bufferSize);
+            using var rwork = Provider.Allocate(mn);
+            using var a = Provider.Allocate(checked(rows * columns));
+            using var devInfo = new CudaDeviceVariable<int>(1);
+            a.CopyToDevice(Segment.GetDeviceMemoryPtr());
+            CudaSolveNativeMethods.Dense.cusolverDnSgesvd(solver,
+                'A',
+                'A',
+                (int)rows,
+                (int)columns,
+                a.DevicePointer,
+                (int)rows,
+                s.DevicePointer,
+                u.DevicePointer,
+                (int)rows,
+                vt.DevicePointer,
+                (int)columns,
+                buffer.DevicePointer,
+                bufferSize,
+                rwork.DevicePointer,
+                devInfo.DevicePointer
+            );
+            return (
+                Lap.CreateMatrix(rows, rows, Lap.CreateCudaTensorSegment(u)),
+                Lap.CreateVector(Lap.CreateCudaTensorSegment(s)),
+                Lap.CreateMatrix(columns, columns, Lap.CreateCudaTensorSegment(vt))
+            );
         }
 
         /// <inheritdoc />
         public override (IMatrix<float> Left, IMatrix<float> Right) SplitAtColumn(uint columnIndex)
         {
             var size = ColumnCount - columnIndex;
-            var ret1 = Provider.Allocate(RowCount * columnIndex);
-            var ret2 = Provider.Allocate(RowCount * size);
+            using var ret1 = Provider.AllocateOwned(RowCount * columnIndex);
+            using var ret2 = Provider.AllocateOwned(RowCount * size);
             Provider.SplitRows(Segment.GetDeviceMemoryPtr(), ret1, ret2, RowCount, ColumnCount, columnIndex);
             return (Lap.CreateMatrix(RowCount, columnIndex, Lap.CreateCudaTensorSegment(ret1)), Lap.CreateMatrix(RowCount, size, Lap.CreateCudaTensorSegment(ret2)));
         }
@@ -354,8 +352,8 @@ namespace BrightData.Cuda
         public override (IMatrix<float> Top, IMatrix<float> Bottom) SplitAtRow(uint rowIndex)
         {
             var size = RowCount - rowIndex;
-            var ret1 = Provider.Allocate(rowIndex * ColumnCount);
-            var ret2 = Provider.Allocate(size * ColumnCount);
+            using var ret1 = Provider.AllocateOwned(rowIndex * ColumnCount);
+            using var ret2 = Provider.AllocateOwned(size * ColumnCount);
             Provider.SplitColumns(Segment.GetDeviceMemoryPtr(), ret1, ret2, RowCount, ColumnCount, rowIndex);
             return (Lap.CreateMatrix(rowIndex, ColumnCount, Lap.CreateCudaTensorSegment(ret1)), Lap.CreateMatrix(size, ColumnCount, Lap.CreateCudaTensorSegment(ret2)));
         }
@@ -365,7 +363,7 @@ namespace BrightData.Cuda
         {
             Debug.Assert(ColumnCount == bottom.ColumnCount);
             var size = RowCount + bottom.RowCount;
-            var ret = Provider.Allocate(size * ColumnCount);
+            using var ret = Provider.AllocateOwned(checked(size * ColumnCount));
             Provider.ConcatColumns(Segment.GetDeviceMemoryPtr(), bottom.Segment.GetDeviceMemoryPtr(), ret, size, ColumnCount, RowCount, bottom.RowCount);
             return Lap.CreateMatrix(size, ColumnCount, Lap.CreateCudaTensorSegment(ret));
         }
@@ -375,7 +373,7 @@ namespace BrightData.Cuda
         {
             Debug.Assert(RowCount == right.RowCount);
             var size = ColumnCount + right.ColumnCount;
-            var ret = Provider.Allocate(RowCount * size);
+            using var ret = Provider.AllocateOwned(checked(RowCount * size));
             Provider.ConcatRows(Segment.GetDeviceMemoryPtr(), right.Segment.GetDeviceMemoryPtr(), ret, RowCount, size, ColumnCount);
             return Lap.CreateMatrix(RowCount, size, Lap.CreateCudaTensorSegment(ret));
         }

@@ -1,0 +1,12 @@
+BrightWire's C# implementation of Kumo Tabular-S is adapted from NVIDIA's
+structured-data-models, revision 73a880d495acc690db8d343a321365b121642091.
+https://github.com/NVIDIA/structured-data-models
+
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+The cell embedding incorporates the TabFM design, Copyright 2026 Google LLC.
+The attention scaling incorporates the TabICLv2 design, Copyright (c) 2025
+Soda team @ Inria. See Apache-2.0.txt and TabICLv2.txt in this directory.
+
+BrightWire implements native .NET checkpoint loading, inference, and table
+preprocessing with a .NET random generator. NVIDIA distributes the model
+weights separately under OpenMDW-1.1 at https://huggingface.co/nvidia/Kumo-Tabular.

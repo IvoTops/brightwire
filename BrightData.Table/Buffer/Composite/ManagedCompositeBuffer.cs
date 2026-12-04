@@ -108,13 +108,19 @@ namespace BrightData.Table.Buffer.Composite
             var blockSize = BinaryPrimitives.ReadUInt32LittleEndian(lengthBytes);
             offset += HeaderSize;
             var buffer = MemoryOwner<byte>.Allocate((int)blockSize);
-            uint readCount = 0;
-            do
-            {
-                readCount += await file.ReadAsync(buffer.Memory[(int)readCount..], offset + readCount);
-            } while (readCount < blockSize);
-
-            return (blockSize, buffer);
+            try {
+                uint readCount = 0;
+                while (readCount < blockSize) {
+                    var count = await file.ReadAsync(buffer.Memory[(int)readCount..], offset + readCount);
+                    if (count == 0) throw new System.IO.EndOfStreamException();
+                    readCount += count;
+                }
+                return (blockSize, buffer);
+            }
+            catch {
+                buffer.Dispose();
+                throw;
+            }
         }
     }
 }

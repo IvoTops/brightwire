@@ -14,7 +14,7 @@ namespace BrightData.Cuda
     /// <summary>
     /// Manages the bright wire cuda kernels and implements the cuda linear algebra provider
     /// </summary>
-    public unsafe class CudaProvider : IGpuLinearAlgebraProvider, IHaveBrightDataContext, IDisposable
+    public unsafe partial class CudaProvider : IGpuLinearAlgebraProvider, IHaveBrightDataContext, IDisposable
 	{
         readonly Dictionary<List<(uint X, uint Y)>, ConvolutionsData> _convolutionDataCache = [];
         const int BlockSize = 32;
@@ -28,26 +28,20 @@ namespace BrightData.Cuda
 				var paramList = new IntPtr[param.Length];
 				var handleList = new GCHandle[param.Length];
 
-				//Get pointers to kernel parameters
-				for (var i = 0; i < param.Length; i++) {
-					handleList[i] = GCHandle.Alloc(param[i], GCHandleType.Pinned);
-					paramList[i] = handleList[i].AddrOfPinnedObject();
-				}
-
-				var result = DriverApiNativeMethods.Launch.cuLaunchKernel(function,
-					block.X, block.Y, block.Z,
-					thread.X, thread.Y, thread.Z,
-					sharedMemSize,
-                    stream,
-					paramList,
-					null
-				);
-
-				// free the handles
-				for (var i = 0; i < param.Length; i++)
-					handleList[i].Free();
-
-				CheckForError(result);
+                try {
+                    for (int i = 0; i < param.Length; i++) {
+                        handleList[i] = GCHandle.Alloc(param[i], GCHandleType.Pinned);
+                        paramList[i] = handleList[i].AddrOfPinnedObject();
+                    }
+                    var result = DriverApiNativeMethods.Launch.cuLaunchKernel(function,
+                        block.X, block.Y, block.Z, thread.X, thread.Y, thread.Z,
+                        sharedMemSize, stream, paramList, null);
+                    CheckForError(result);
+                }
+                finally {
+                    foreach (var handle in handleList)
+                        if (handle.IsAllocated) handle.Free();
+                }
 			}
 		}
 
@@ -142,7 +136,37 @@ namespace BrightData.Cuda
 			_subtractRowVector
  		;
 		readonly ConcurrentDictionary<CuFunction, (int BlockSize, int MinGridSize)> _blockSize = new();
-		bool _disposed;
+        readonly object _lifetimeLock = new();
+        int _wrapperCount;
+        bool _disposed;
+
+        internal CudaProvider AcquireWrapper()
+        {
+            lock (_lifetimeLock) {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                ++_wrapperCount;
+                return this;
+            }
+        }
+
+        internal void ReleaseWrapper(Action releaseTensors)
+        {
+            lock (_lifetimeLock) {
+                try {
+                    if (_disposed) {
+                        releaseTensors();
+                        return;
+                    }
+                    _cuda.PushContext();
+                    try { releaseTensors(); }
+                    finally { _cuda.PopContext(); }
+                }
+                finally {
+                    if (--_wrapperCount == 0)
+                        Dispose();
+                }
+            }
+        }
 
 		/// <summary>
 		/// Constructor - tries to find most relevant CUDA kernel if none specified
@@ -157,115 +181,122 @@ namespace BrightData.Cuda
             DataContext = context;
             _cuda = new CudaContext();
 
-            if (cudaKernelPath == null) {
-                if (String.IsNullOrWhiteSpace(cudaDirectory))
-                    throw new ArgumentException("No kernel path or directory was passed");
+            try {
+                if (cudaKernelPath == null) {
+                    if (String.IsNullOrWhiteSpace(cudaDirectory))
+                        throw new ArgumentException("No kernel path or directory was passed");
 
-                int computeCapabilityMinor = 0, computeCapabilityMajor = 0;
-                if(DriverApiNativeMethods.DeviceManagement.cuDeviceGetAttribute(ref computeCapabilityMajor, CuDeviceAttribute.ComputeCapabilityMajor, _cuda.Device) != CuResult.Success)
-                    throw new Exception("Unable to get major version from CUDA device");
-                if (DriverApiNativeMethods.DeviceManagement.cuDeviceGetAttribute(ref computeCapabilityMinor, CuDeviceAttribute.ComputeCapabilityMinor, _cuda.Device) != CuResult.Success)
-                    throw new Exception("Unable to get minor version from CUDA device");
+                    int computeCapabilityMinor = 0, computeCapabilityMajor = 0;
+                    if(DriverApiNativeMethods.DeviceManagement.cuDeviceGetAttribute(ref computeCapabilityMajor, CuDeviceAttribute.ComputeCapabilityMajor, _cuda.Device) != CuResult.Success)
+                        throw new Exception("Unable to get major version from CUDA device");
+                    if (DriverApiNativeMethods.DeviceManagement.cuDeviceGetAttribute(ref computeCapabilityMinor, CuDeviceAttribute.ComputeCapabilityMinor, _cuda.Device) != CuResult.Success)
+                        throw new Exception("Unable to get minor version from CUDA device");
 
-                var kernelName = $"brightwire_{computeCapabilityMajor}{computeCapabilityMinor}.ptx";
-                cudaKernelPath = Path.Combine(cudaDirectory, kernelName);
+                    var kernelName = $"brightwire_{computeCapabilityMajor}{computeCapabilityMinor}.ptx";
+                    cudaKernelPath = Path.Combine(cudaDirectory, kernelName);
 
-				// try the default kernel
-                if (!File.Exists(cudaKernelPath))
-                    cudaKernelPath = Path.Combine(cudaDirectory, "brightwire.ptx");
-                if (!File.Exists(cudaKernelPath))
-                    throw new Exception($"No default kernel was found in {cudaDirectory}");
+                    // try the default kernel
+                    if (!File.Exists(cudaKernelPath))
+                        cudaKernelPath = Path.Combine(cudaDirectory, "brightwire.ptx");
+                    if (!File.Exists(cudaKernelPath))
+                        throw new Exception($"No default kernel was found in {cudaDirectory}");
+                }
+
+                _memoryPool = new MemoryPool();
+                if (DriverApiNativeMethods.Streams.cuStreamCreate(ref _defaultStream, CuStreamFlags.Default) != CuResult.Success)
+                    throw new Exception("Unable to create CUDA stream");
+
+                _kernel = new KernelModule(_cuda, cudaKernelPath);
+                _blas = new(() => {
+                    var ret = new CudaBlasHandle();
+                    if (CudaBlasNativeMethods.cublasCreate_v2(ref ret) != CuBlasStatus.Success)
+                        throw new Exception("Unable to create CUDA BLAS");
+                    CudaBlasNativeMethods.cublasSetStream_v2(ret, _defaultStream);
+                    // cuBLAS's default math, not TF32 tensor math: TF32 multiplies with a 10 bit mantissa on an RTX card, which left
+                    // every matrix product about 1e-4 of its largest value away from the CPU providers' (default math: 1e-7, as theirs)
+                    // and a network's outputs after one training batch 3e-3 away - with no gain in time measured on a 387 x 1285 times
+                    // 1285 x 256 product
+                    CudaBlasNativeMethods.cublasSetMathMode(ret, CuBlasMathMode.DefaultMath);
+                    CudaBlasNativeMethods.cublasSetAtomicsMode(ret, AtomicsMode.Allowed);
+                    return ret;
+                });
+                _solver = new(() => {
+                    var ret = new CuSolverDnHandle();
+                    if (CudaSolveNativeMethods.Dense.cusolverDnCreate(ref ret) != CuSolverStatus.Success)
+                        throw new Exception("Unable to create CUDA solver");
+                    return ret;
+                });
+                _cuda.SetCurrent();
+
+                _pointwiseMultiply       = _kernel.LoadFunction("PointwiseMultiply");
+                _addInPlace              = _kernel.LoadFunction("AddInPlace");
+                _subtractInPlace         = _kernel.LoadFunction("SubtractInPlace");
+                _addToEachRow            = _kernel.LoadFunction("AddToEachRow");
+                _addToEachColumn         = _kernel.LoadFunction("AddToEachColumn");
+                _multiplyByEachRow       = _kernel.LoadFunction("MultiplyByEachRow");
+                _multiplyByEachColumn    = _kernel.LoadFunction("MultiplyByEachColumn");
+                _tanh                    = _kernel.LoadFunction("TanH");
+                _tanhDerivative          = _kernel.LoadFunction("TanHDerivative");
+                _sigmoid                 = _kernel.LoadFunction("Sigmoid");
+                _sigmoidDerivative       = _kernel.LoadFunction("SigmoidDerivative");
+                _sumRows                 = _kernel.LoadFunction("SumRows");
+                _relu                    = _kernel.LoadFunction("RELU");
+                _reluDerivative          = _kernel.LoadFunction("RELUDerivative");
+                _memSet                  = _kernel.LoadFunction("MemSet");
+                _memCpy                  = _kernel.LoadFunction("MemCpy");
+                _sumColumns              = _kernel.LoadFunction("SumColumns");
+                _pointwiseDivide         = _kernel.LoadFunction("PointwiseDivide");
+                _sqrt                    = _kernel.LoadFunction("Sqrt");
+                _findMinAndMax           = _kernel.LoadFunction("FindMinAndMax");
+                _sumValues               = _kernel.LoadFunction("SumValues");
+                _findStdDev              = _kernel.LoadFunction("FindStdDev");
+                _constrain               = _kernel.LoadFunction("Constrain");
+                _pow                     = _kernel.LoadFunction("Pow");
+                _diagonal                = _kernel.LoadFunction("Diagonal");
+                _l1Regularisation        = _kernel.LoadFunction("L1Regularisation");
+                _leakyRelu               = _kernel.LoadFunction("LeakyRELU");
+                _leakyReluDerivative     = _kernel.LoadFunction("LeakyRELUDerivative");
+                _pointwiseDivideRows     = _kernel.LoadFunction("PointwiseDivideRows");
+                _pointwiseDivideColumns  = _kernel.LoadFunction("PointwiseDivideColumns");
+                _splitRows               = _kernel.LoadFunction("SplitRows");
+                _splitColumns            = _kernel.LoadFunction("SplitColumns");
+                _concatRows              = _kernel.LoadFunction("ConcatRows");
+                _concatColumns           = _kernel.LoadFunction("ConcatColumns");
+                _euclideanDistance       = _kernel.LoadFunction("EuclideanDistance");
+                _manhattanDistance       = _kernel.LoadFunction("ManhattanDistance");
+                _cosineDistance          = _kernel.LoadFunction("CosineDistance");
+                _cosineDistances         = _kernel.LoadFunction("CosineDistances");
+                _abs                     = _kernel.LoadFunction("Abs");
+                _normalise               = _kernel.LoadFunction("Normalise");
+                _softmaxVector           = _kernel.LoadFunction("SoftmaxVector");
+                _multiCosine             = _kernel.LoadFunction("CosineMultiDistance");
+                _log                     = _kernel.LoadFunction("Log");
+                _exp                     = _kernel.LoadFunction("Exp");
+                _vectorAddInPlace        = _kernel.LoadFunction("VectorAddInPlace");
+                _vectorCopyRandom        = _kernel.LoadFunction("VectorCopyRandom");
+                _copyToMatrixColumns     = _kernel.LoadFunction("CopyToMatrixColumns");
+                _copyToMatrixRows        = _kernel.LoadFunction("CopyToMatrixRows");
+                _tensorAddPadding        = _kernel.LoadFunction("TensorAddPadding");
+                _tensorRemovePadding     = _kernel.LoadFunction("TensorRemovePadding");
+                _tensorIm2Col            = _kernel.LoadFunction("TensorIm2Col");
+                _softmaxDerivative       = _kernel.LoadFunction("SoftmaxDerivative");
+                _reverse                 = _kernel.LoadFunction("Reverse");
+                _rotateInPlace           = _kernel.LoadFunction("RotateInPlace");
+                _tensorMaxPool           = _kernel.LoadFunction("TensorMaxPool");
+                _tensorReverseMaxPool    = _kernel.LoadFunction("TensorReverseMaxPool");
+                _tensorReverseIm2Col     = _kernel.LoadFunction("TensorReverseIm2Col");
+                _isFinite                = _kernel.LoadFunction("IsFinite");
+                _calculateMultiDistances = _kernel.LoadFunction("CalculateMultiDistances");
+                _calculateDistances      = _kernel.LoadFunction("CalculateDistances");
+                _roundInPlace            = _kernel.LoadFunction("RoundInPlace");
+                _scale                   = _kernel.LoadFunction("Scale");
+                _subtractRowVector       = _kernel.LoadFunction("SubtractRowVector");
             }
-
-            _memoryPool = new MemoryPool();
-            if (DriverApiNativeMethods.Streams.cuStreamCreate(ref _defaultStream, CuStreamFlags.Default) != CuResult.Success)
-                throw new Exception("Unable to create CUDA stream");
-
-            _kernel = new KernelModule(_cuda, cudaKernelPath);
-            _blas = new(() => {
-                var ret = new CudaBlasHandle();
-                if (CudaBlasNativeMethods.cublasCreate_v2(ref ret) != CuBlasStatus.Success)
-                    throw new Exception("Unable to create CUDA BLAS");
-                CudaBlasNativeMethods.cublasSetStream_v2(ret, _defaultStream);
-                // cuBLAS's default math, not TF32 tensor math: TF32 multiplies with a 10 bit mantissa on an RTX card, which left
-                // every matrix product about 1e-4 of its largest value away from the CPU providers' (default math: 1e-7, as theirs)
-                // and a network's outputs after one training batch 3e-3 away - with no gain in time measured on a 387 x 1285 times
-                // 1285 x 256 product
-                CudaBlasNativeMethods.cublasSetMathMode(ret, CuBlasMathMode.DefaultMath);
-                CudaBlasNativeMethods.cublasSetAtomicsMode(ret, AtomicsMode.Allowed);
-                return ret;
-            });
-            _solver = new(() => {
-                var ret = new CuSolverDnHandle();
-                if (CudaSolveNativeMethods.Dense.cusolverDnCreate(ref ret) != CuSolverStatus.Success)
-                    throw new Exception("Unable to create CUDA solver");
-                return ret;
-            });
-            _cuda.SetCurrent();
-
-            _pointwiseMultiply       = _kernel.LoadFunction("PointwiseMultiply");
-			_addInPlace              = _kernel.LoadFunction("AddInPlace");
-			_subtractInPlace         = _kernel.LoadFunction("SubtractInPlace");
-			_addToEachRow            = _kernel.LoadFunction("AddToEachRow");
-			_addToEachColumn         = _kernel.LoadFunction("AddToEachColumn");
-            _multiplyByEachRow       = _kernel.LoadFunction("MultiplyByEachRow");
-            _multiplyByEachColumn    = _kernel.LoadFunction("MultiplyByEachColumn");
-			_tanh                    = _kernel.LoadFunction("TanH");
-			_tanhDerivative          = _kernel.LoadFunction("TanHDerivative");
-			_sigmoid                 = _kernel.LoadFunction("Sigmoid");
-			_sigmoidDerivative       = _kernel.LoadFunction("SigmoidDerivative");
-			_sumRows                 = _kernel.LoadFunction("SumRows");
-			_relu                    = _kernel.LoadFunction("RELU");
-			_reluDerivative          = _kernel.LoadFunction("RELUDerivative");
-			_memSet                  = _kernel.LoadFunction("MemSet");
-            _memCpy                  = _kernel.LoadFunction("MemCpy");
-			_sumColumns              = _kernel.LoadFunction("SumColumns");
-			_pointwiseDivide         = _kernel.LoadFunction("PointwiseDivide");
-			_sqrt                    = _kernel.LoadFunction("Sqrt");
-			_findMinAndMax           = _kernel.LoadFunction("FindMinAndMax");
-            _sumValues               = _kernel.LoadFunction("SumValues");
-            _findStdDev              = _kernel.LoadFunction("FindStdDev");
-			_constrain               = _kernel.LoadFunction("Constrain");
-			_pow                     = _kernel.LoadFunction("Pow");
-			_diagonal                = _kernel.LoadFunction("Diagonal");
-			_l1Regularisation        = _kernel.LoadFunction("L1Regularisation");
-			_leakyRelu               = _kernel.LoadFunction("LeakyRELU");
-			_leakyReluDerivative     = _kernel.LoadFunction("LeakyRELUDerivative");
-			_pointwiseDivideRows     = _kernel.LoadFunction("PointwiseDivideRows");
-			_pointwiseDivideColumns  = _kernel.LoadFunction("PointwiseDivideColumns");
-			_splitRows               = _kernel.LoadFunction("SplitRows");
-			_splitColumns            = _kernel.LoadFunction("SplitColumns");
-			_concatRows              = _kernel.LoadFunction("ConcatRows");
-			_concatColumns           = _kernel.LoadFunction("ConcatColumns");
-			_euclideanDistance       = _kernel.LoadFunction("EuclideanDistance");
-			_manhattanDistance       = _kernel.LoadFunction("ManhattanDistance");
-			_cosineDistance          = _kernel.LoadFunction("CosineDistance");
-            _cosineDistances         = _kernel.LoadFunction("CosineDistances");
-			_abs                     = _kernel.LoadFunction("Abs");
-			_normalise               = _kernel.LoadFunction("Normalise");
-			_softmaxVector           = _kernel.LoadFunction("SoftmaxVector");
-            _multiCosine             = _kernel.LoadFunction("CosineMultiDistance");
-			_log                     = _kernel.LoadFunction("Log");
-            _exp                     = _kernel.LoadFunction("Exp");
-			_vectorAddInPlace        = _kernel.LoadFunction("VectorAddInPlace");
-			_vectorCopyRandom        = _kernel.LoadFunction("VectorCopyRandom");
-			_copyToMatrixColumns     = _kernel.LoadFunction("CopyToMatrixColumns");
-			_copyToMatrixRows        = _kernel.LoadFunction("CopyToMatrixRows");
-			_tensorAddPadding        = _kernel.LoadFunction("TensorAddPadding");
-			_tensorRemovePadding     = _kernel.LoadFunction("TensorRemovePadding");
-			_tensorIm2Col            = _kernel.LoadFunction("TensorIm2Col");
-			_softmaxDerivative       = _kernel.LoadFunction("SoftmaxDerivative");
-			_reverse                 = _kernel.LoadFunction("Reverse");
-			_rotateInPlace           = _kernel.LoadFunction("RotateInPlace");
-			_tensorMaxPool           = _kernel.LoadFunction("TensorMaxPool");
-			_tensorReverseMaxPool    = _kernel.LoadFunction("TensorReverseMaxPool");
-			_tensorReverseIm2Col     = _kernel.LoadFunction("TensorReverseIm2Col");
-			_isFinite                = _kernel.LoadFunction("IsFinite");
-			_calculateMultiDistances = _kernel.LoadFunction("CalculateMultiDistances");
-            _calculateDistances      = _kernel.LoadFunction("CalculateDistances");
-            _roundInPlace            = _kernel.LoadFunction("RoundInPlace");
-            _scale                   = _kernel.LoadFunction("Scale");
-            _subtractRowVector       = _kernel.LoadFunction("SubtractRowVector");
+            catch {
+                // Constructor failure can leave a stream and partially loaded modules in this context.
+                _cuda.Dispose();
+                throw;
+            }
         }
 
 		/// <summary>
@@ -274,22 +305,30 @@ namespace BrightData.Cuda
 		/// <param name="disposing"></param>
 		protected virtual void Dispose(bool disposing)
 		{
-			if (disposing && !_disposed) {
-				foreach(var item in _convolutionDataCache)
-					item.Value.Dispose();
-                _convolutionDataCache.Clear();
-				_ones?.Release();
-				_ones = null;
-
-				if(_blas.IsValueCreated)
-                    CudaBlasNativeMethods.cublasDestroy_v2(_blas.Value);
-                if(_solver.IsValueCreated)
-                    CudaSolveNativeMethods.Dense.cusolverDnDestroy(_solver.Value);
-                DriverApiNativeMethods.Streams.cuStreamDestroy_v2(_defaultStream);
-                _memoryPool.Dispose();
-				_cuda.Dispose();
+            if (!disposing) return;
+            lock (_lifetimeLock) {
+                if (_disposed) return;
                 _disposed = true;
-			}
+                try {
+                    _cuda.PushContext();
+                    try {
+                        foreach (var item in _convolutionDataCache.Values)
+                            item.Dispose();
+                        _convolutionDataCache.Clear();
+                        _ones?.Release();
+                        _ones = null;
+                        if (_blas.IsValueCreated)
+                            CudaBlasNativeMethods.cublasDestroy_v2(_blas.Value);
+                        if (_solver.IsValueCreated)
+                            CudaSolveNativeMethods.Dense.cusolverDnDestroy(_solver.Value);
+                        FreeStaging();
+                        DriverApiNativeMethods.Streams.cuStreamDestroy_v2(_defaultStream);
+                        _memoryPool.Dispose();
+                    }
+                    finally { _cuda.PopContext(); }
+                }
+                finally { _cuda.Dispose(); }
+            }
 		}
 
         /// <inheritdoc />
@@ -425,17 +464,29 @@ namespace BrightData.Cuda
 		internal IDeviceMemoryPtr PointwiseMultiply(IDeviceMemoryPtr a, IDeviceMemoryPtr b, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
 			var ret = Allocate(size, stream);
-			ret.CopyToDevice(b);
-			Invoke(_pointwiseMultiply, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			try {
+                ret.CopyToDevice(b);
+                Invoke(_pointwiseMultiply, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal IDeviceMemoryPtr PointwiseDivide(IDeviceMemoryPtr a, IDeviceMemoryPtr b, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
 			var ret = Allocate(size, stream);
-			ret.CopyToDevice(b);
-			Invoke(_pointwiseDivide, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			try {
+                ret.CopyToDevice(b);
+                Invoke(_pointwiseDivide, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
         internal void AddInPlace(IDeviceMemoryPtr a, IDeviceMemoryPtr b, uint size, float coefficient1, float coefficient2, uint ai = 1, uint bi = 1, CuStream* stream = null)
@@ -473,60 +524,57 @@ namespace BrightData.Cuda
             InvokeMatrix(_subtractRowVector, stream, rows, columns, matrix.DevicePointer, rowVector.DevicePointer, rows, columns);
         }
 
+        IDeviceMemoryPtr UnaryResult(CuFunction function, IDeviceMemoryPtr input, uint size, uint ai, uint bi, CuStream* stream)
+        {
+            var result = Allocate(size, stream);
+            try {
+                Invoke(function, stream, size, input.DevicePointer, result.DevicePointer, size, ai, bi);
+                return result;
+            }
+            catch {
+                result.Dispose();
+                throw;
+            }
+        }
+
 		internal IDeviceMemoryPtr TanH(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
-			Invoke(_tanh, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			return UnaryResult(_tanh, a, size, ai, bi, stream);
 		}
 
 		internal IDeviceMemoryPtr TanHDerivative(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
-			Invoke(_tanhDerivative, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			return UnaryResult(_tanhDerivative, a, size, ai, bi, stream);
 		}
 
 		internal IDeviceMemoryPtr Sigmoid(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
-			Invoke(_sigmoid, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			return UnaryResult(_sigmoid, a, size, ai, bi, stream);
 		}
 
 		internal IDeviceMemoryPtr SigmoidDerivative(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
-			Invoke(_sigmoidDerivative, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			return UnaryResult(_sigmoidDerivative, a, size, ai, bi, stream);
 		}
 
 		internal IDeviceMemoryPtr Relu(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
-			Invoke(_relu, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			return UnaryResult(_relu, a, size, ai, bi, stream);
 		}
 
 		internal IDeviceMemoryPtr ReluDerivative(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
-			Invoke(_reluDerivative, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			return UnaryResult(_reluDerivative, a, size, ai, bi, stream);
 		}
 
 		internal IDeviceMemoryPtr LeakyRelu(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
-			Invoke(_leakyRelu, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			return UnaryResult(_leakyRelu, a, size, ai, bi, stream);
 		}
 
 		internal IDeviceMemoryPtr LeakyReluDerivative(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
-			Invoke(_leakyReluDerivative, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			return UnaryResult(_leakyReluDerivative, a, size, ai, bi, stream);
 		}
 
 		// a block of ones on the device, as long as the longest sum asked so far: what cuBLAS multiplies a matrix by to sum its
@@ -543,20 +591,29 @@ namespace BrightData.Cuda
 		IDeviceMemoryPtr SumWithOnes(IDeviceMemoryPtr a, uint rows, uint columns, IDeviceMemoryPtr? ret, bool sumRows)
 		{
 			float alpha = 1f, beta = ret is null ? 0f : 1f;
+			bool ownsResult = ret == null;
 			ret ??= Allocate(sumRows ? rows : columns);
-			var size = sumRows ? columns : rows;
-			// (the lock: the call is handed to the stream before another thread's longer sum can put the ones' block back)
-			lock (_onesLock) {
-				if (_ones is null || _onesSize < size) {
-					_ones?.Release();
-					_ones = Allocate(size);
-					_onesSize = size;
-					MemSet(_ones, 1f, size);
-				}
-				CudaBlasNativeMethods.cublasSgemv_v2(Blas, sumRows ? Operation.NonTranspose : Operation.Transpose, (int)rows, (int)columns, ref alpha,
-					a.DevicePointer, (int)rows, _ones.DevicePointer, 1, ref beta, ret.DevicePointer, 1).CheckResult();
+			try {
+                var size = sumRows ? columns : rows;
+                // (the lock: the call is handed to the stream before another thread's longer sum can put the ones' block back)
+                lock (_onesLock) {
+                    if (_ones is null || _onesSize < size) {
+                        var ones = Allocate(size);
+                        try { MemSet(ones, 1f, size); }
+                        catch { ones.Dispose(); throw; }
+                        _ones?.Dispose();
+                        _ones = ones;
+                        _onesSize = size;
+                    }
+                    CudaBlasNativeMethods.cublasSgemv_v2(Blas, sumRows ? Operation.NonTranspose : Operation.Transpose, (int)rows, (int)columns, ref alpha,
+                        a.DevicePointer, (int)rows, _ones.DevicePointer, 1, ref beta, ret.DevicePointer, 1).CheckResult();
+                }
+                return ret;
 			}
-			return ret;
+			catch {
+			    if (ownsResult) ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal IDeviceMemoryPtr SumRows(IDeviceMemoryPtr a, uint rows, uint columns, IDeviceMemoryPtr? ret, CuStream* stream = null)
@@ -564,18 +621,32 @@ namespace BrightData.Cuda
 			// (a caller's own stream, or a matrix without rows or columns - which cuBLAS leaves unwritten: the kernel as before)
 			if (stream is null && rows > 0 && columns > 0)
 				return SumWithOnes(a, rows, columns, ret, true);
+			bool ownsResult = ret == null;
 			ret ??= Allocate(rows, stream, true);
-			InvokeMatrix(_sumRows, stream, rows, columns, a.DevicePointer, ret.DevicePointer, rows, columns);
-			return ret;
+			try {
+                InvokeMatrix(_sumRows, stream, rows, columns, a.DevicePointer, ret.DevicePointer, rows, columns);
+                return ret;
+			}
+			catch {
+			    if (ownsResult) ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal IDeviceMemoryPtr SumColumns(IDeviceMemoryPtr a, uint rows, uint columns, IDeviceMemoryPtr? ret, CuStream* stream = null)
 		{
 			if (stream is null && rows > 0 && columns > 0)
 				return SumWithOnes(a, rows, columns, ret, false);
+			bool ownsResult = ret == null;
 			ret ??= Allocate(columns, stream, true);
-			InvokeMatrix(_sumColumns, stream, rows, columns, a.DevicePointer, ret.DevicePointer, rows, columns);
-			return ret;
+			try {
+                InvokeMatrix(_sumColumns, stream, rows, columns, a.DevicePointer, ret.DevicePointer, rows, columns);
+                return ret;
+			}
+			catch {
+			    if (ownsResult) ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal void MemSet(IDeviceMemoryPtr data, float value, uint count, CuStream* stream = null, uint offset = 0, uint increment = 1)
@@ -591,29 +662,45 @@ namespace BrightData.Cuda
 		internal IDeviceMemoryPtr Sqrt(IDeviceMemoryPtr a, uint size, float valueAdjustment, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
 			var ret = Allocate(size, stream);
-			Invoke(_sqrt, stream, size, a.DevicePointer, ret.DevicePointer, size, valueAdjustment, ai, bi);
-			return ret;
+			try {
+                Invoke(_sqrt, stream, size, a.DevicePointer, ret.DevicePointer, size, valueAdjustment, ai, bi);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal IDeviceMemoryPtr Abs(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
-			Invoke(_abs, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			return UnaryResult(_abs, a, size, ai, bi, stream);
 		}
 
 		internal IDeviceMemoryPtr Log(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
 			var ret = Allocate(size, stream);
-            InvokeManual(_log, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-			return ret;
+			try {
+                InvokeManual(_log, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
         internal IDeviceMemoryPtr Exp(IDeviceMemoryPtr a, uint size, uint ai = 1, uint bi = 1, CuStream* stream = null)
         {
             var ret = Allocate(size, stream);
-            InvokeManual(_exp, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
-            return ret;
+            try {
+                InvokeManual(_exp, stream, size, a.DevicePointer, ret.DevicePointer, size, ai, bi);
+                return ret;
+            }
+            catch {
+                ret.Dispose();
+                throw;
+            }
         }
 
 		internal void VectorAddInPlace(IDeviceMemoryPtr a, uint size, float scalar, uint ai = 1, CuStream* stream = null)
@@ -625,98 +712,63 @@ namespace BrightData.Cuda
 		{
 			var retSize = (uint)indexList.Length;
 			var ret = Allocate(retSize, stream);
-            using var indexGpu = new CudaDeviceVariable<uint>(retSize);
-            indexGpu.CopyToDevice(indexList);
-            Invoke(_vectorCopyRandom, stream, retSize, a.DevicePointer, ret.DevicePointer, indexGpu.DevicePointer, retSize, ai, bi);
-            return ret;
+			try {
+                using var indexGpu = new CudaDeviceVariable<uint>(retSize);
+                indexGpu.CopyToDevice(indexList);
+                Invoke(_vectorCopyRandom, stream, retSize, a.DevicePointer, ret.DevicePointer, indexGpu.DevicePointer, retSize, ai, bi);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
         }
 
         internal (float Min, float Max) FindMinAndMax(IDeviceMemoryPtr a, uint size, uint ai = 1, CuStream* stream = null)
         {
-            if (size > 0) {
-                var ptr = a;
-                while (size >= N) {
-                    var bufferSize = (size / N) + 1;
-                    var minBlock = Allocate(bufferSize, stream, true);
-                    var maxBlock = Allocate(bufferSize, stream, true);
-
-                    try {
-                        InvokeManual(_findMinAndMax, stream, size, ptr.DevicePointer, size, minBlock.DevicePointer, maxBlock.DevicePointer, ai);
-                        if (ptr != a)
-                            ptr.Release();
-
-                        ai = 1;
-                        size = bufferSize * 2;
-                        ptr = Allocate(size, stream);
-                        ptr.DeviceVariable.CopyToDevice(minBlock.DeviceVariable, 0, 0, DeviceMemoryBlockBase.Bytes(bufferSize));
-                        ptr.DeviceVariable.CopyToDevice(maxBlock.DeviceVariable, 0, DeviceMemoryBlockBase.Bytes(bufferSize), DeviceMemoryBlockBase.Bytes(bufferSize));
-                    }
-                    finally {
-                        minBlock.Release();
-                        maxBlock.Release();
-                    }
-                }
-                var data = new float[size];
-                ptr.CopyToHost(data);
-                if (ptr != a)
-                    ptr.Release();
-                float min = float.MaxValue, max = float.MinValue;
-                for (var i = 0; i < size; i++) {
-                    var val = data[i];
-                    if (val > max)
-                        max = val;
-                    if (val < min)
-                        min = val;
-                }
-                return (min, max);
+            if (size == 0) return (0f, 0f);
+            if (size >= N) {
+                uint blocks = size / N + 1;
+                using var minima = Allocate(blocks, stream, true);
+                using var maxima = Allocate(blocks, stream, true);
+                InvokeManual(_findMinAndMax, stream, size, a.DevicePointer, size, minima.DevicePointer, maxima.DevicePointer, ai);
+                using var next = Allocate(blocks * 2, stream);
+                var bytes = DeviceMemoryBlockBase.Bytes(blocks);
+                next.DeviceVariable.CopyToDevice(minima.DeviceVariable, 0, 0, bytes);
+                next.DeviceVariable.CopyToDevice(maxima.DeviceVariable, 0, bytes, bytes);
+                return FindMinAndMax(next, blocks * 2, 1, stream);
             }
-            return (0f, 0f);
+            var data = new float[size];
+            a.CopyToHost(data);
+            float min = float.MaxValue, max = float.MinValue;
+            foreach (var value in data) {
+                if (value > max) max = value;
+                if (value < min) min = value;
+            }
+            return (min, max);
         }
 
-		internal float SumValues(IDeviceMemoryPtr a, uint size, uint ai = 1, CuStream* stream = null)
-		{
-			var ptr = a;
-			while (size >= N) {
-				var bufferSize = (size / N) + 1;
-				var sumBlock = Allocate(bufferSize, stream, true);
-                InvokeManual(_sumValues, stream, size, ptr.DevicePointer, size, sumBlock.DevicePointer, ai);
-				if (ptr != a)
-					ptr.Release();
-				size = bufferSize;
-				ptr = sumBlock;
-                ai = 1;
+        internal float SumValues(IDeviceMemoryPtr a, uint size, uint ai = 1, CuStream* stream = null)
+            => ReduceToSum(a, size, ai, stream, null);
+
+        internal float FindStdDev(IDeviceMemoryPtr a, uint size, float mean, uint ai = 1, CuStream* stream = null)
+            => size == 0 ? 0f : MathF.Sqrt(ReduceToSum(a, size, ai, stream, mean) / size);
+
+        float ReduceToSum(IDeviceMemoryPtr input, uint size, uint stride, CuStream* stream, float? mean)
+        {
+            if (size >= N) {
+                uint blocks = size / N + 1;
+                using var next = Allocate(blocks, stream, true);
+                if (mean.HasValue)
+                    InvokeManual(_findStdDev, stream, size, input.DevicePointer, size, mean.Value, next.DevicePointer, stride);
+                else
+                    InvokeManual(_sumValues, stream, size, input.DevicePointer, size, next.DevicePointer, stride);
+                return ReduceToSum(next, blocks, 1, stream, mean);
             }
-			var total = new float[size];
-			ptr.CopyToHost(total);
-			if (ptr != a)
-				ptr.Release();
-			return total.Sum();
-		}
-
-		internal float FindStdDev(IDeviceMemoryPtr a, uint size, float mean, uint ai = 1, CuStream* stream = null)
-		{
-			var inputSize = size;
-			if (size > 0) {
-				var ptr = a;
-				while (size >= N) {
-					var bufferSize = (size / N) + 1;
-					var sumBlock = Allocate(bufferSize, stream, true);
-                    InvokeManual(_findStdDev, stream, size, ptr.DevicePointer, size, mean, sumBlock.DevicePointer, ai);
-					if (ptr != a)
-						ptr.Release();
-					size = bufferSize;
-					ptr = sumBlock;
-                    ai = 1;
-                }
-				var total = new float[size];
-				ptr.CopyToHost(total);
-				if (ptr != a)
-					ptr.Release();
-
-				return MathF.Sqrt(total.Sum() / inputSize);
-			}
-			return 0f;
-		}
+            var total = new float[size];
+            input.CopyToHost(total);
+            return total.Sum();
+        }
 
 		internal void Constrain(IDeviceMemoryPtr a, uint size, float min, float max, uint ai = 1, CuStream* stream = null)
 		{
@@ -731,16 +783,28 @@ namespace BrightData.Cuda
 		internal IDeviceMemoryPtr Pow(IDeviceMemoryPtr a, uint size, float power, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
 			var ret = Allocate(size, stream);
-			Invoke(_pow, stream, size, a.DevicePointer, ret.DevicePointer, size, power, ai, bi);
-			return ret;
+			try {
+                Invoke(_pow, stream, size, a.DevicePointer, ret.DevicePointer, size, power, ai, bi);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal IDeviceMemoryPtr Diagonal(IDeviceMemoryPtr a, uint rows, uint columns, uint ai = 1, uint bi = 1, CuStream* stream = null)
 		{
 			var size = System.Math.Min(rows, columns);
 			var ret = Allocate(size, stream);
-			Invoke(_diagonal, stream, size, a.DevicePointer, ret.DevicePointer, rows, columns, ai, bi);
-			return ret;
+			try {
+                Invoke(_diagonal, stream, size, a.DevicePointer, ret.DevicePointer, rows, columns, ai, bi);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal void L1Regularisation(IDeviceMemoryPtr a, uint size, float coefficient, uint ai = 1, CuStream* stream = null)
@@ -750,14 +814,14 @@ namespace BrightData.Cuda
 
         internal float EuclideanDistance(IDeviceMemoryPtr a, IDeviceMemoryPtr b, uint size, uint ai = 1, uint bi = 1, uint ci = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
+			using var ret = Allocate(size, stream);
 			Invoke(_euclideanDistance, stream, size, a.DevicePointer, b.DevicePointer, ret.DevicePointer, size, ai, bi, ci);
 			return MathF.Sqrt(SumValues(ret, size));
 		}
 
 		internal float ManhattanDistance(IDeviceMemoryPtr a, IDeviceMemoryPtr b, uint size, uint ai = 1, uint bi = 1, uint ci = 1, CuStream* stream = null)
 		{
-			var ret = Allocate(size, stream);
+			using var ret = Allocate(size, stream);
 			Invoke(_manhattanDistance, stream, size, a.DevicePointer, b.DevicePointer, ret.DevicePointer, size, ai, bi, ci);
 			return SumValues(ret, size);
 		}
@@ -801,8 +865,14 @@ namespace BrightData.Cuda
 		internal IDeviceMemoryPtr SoftmaxVector(IDeviceMemoryPtr a, uint size, float max, uint ai = 1, CuStream* stream = null)
 		{
 			var ret = Allocate(size, stream);
-			Invoke(_softmaxVector, stream, size, a.DevicePointer, ret.DevicePointer, size, max, ai);
-			return ret;
+			try {
+                Invoke(_softmaxVector, stream, size, a.DevicePointer, ret.DevicePointer, size, max, ai);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal void PointwiseDivideRows(IDeviceMemoryPtr a, IDeviceMemoryPtr b, uint rows, uint columns, CuStream* stream = null)
@@ -847,21 +917,27 @@ namespace BrightData.Cuda
 			var outputRows = rows + padding * 2;
 			var outputColumns = columns + padding * 2;
 			var ret = Allocate(outputRows * outputColumns * depth * count, stream, true);
+			try {
 
-			Invoke(_tensorAddPadding, stream, ret.Size,
-				ret.Size,
-				tensor.DevicePointer,
-				ret.DevicePointer, 
-				rows, 
-				columns, 
-				depth, 
-				count,
-				outputRows, 
-				outputColumns, 
-				padding
-			);
+                Invoke(_tensorAddPadding, stream, ret.Size,
+                    ret.Size,
+                    tensor.DevicePointer,
+                    ret.DevicePointer,
+                    rows,
+                    columns,
+                    depth,
+                    count,
+                    outputRows,
+                    outputColumns,
+                    padding
+                );
 
-			return (ret, outputRows, outputColumns);
+                return (ret, outputRows, outputColumns);
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal (IDeviceMemoryPtr Data, uint Rows, uint Columns) TensorRemovePadding(
@@ -876,36 +952,54 @@ namespace BrightData.Cuda
 			var outputRows = rows - padding * 2;
 			var outputColumns = columns - padding * 2;
 			var ret = Allocate(outputRows * outputColumns * depth * count, stream);
-			var size = rows * columns * depth * count;
+			try {
+                var size = rows * columns * depth * count;
 
-			Invoke(_tensorRemovePadding, stream, size,
-				size,
-				tensor.DevicePointer, 
-				ret.DevicePointer, 
-				rows, 
-				columns, 
-				depth, 
-				count,
-				outputRows, 
-				outputColumns, 
-				padding
-			);
+                Invoke(_tensorRemovePadding, stream, size,
+                    size,
+                    tensor.DevicePointer,
+                    ret.DevicePointer,
+                    rows,
+                    columns,
+                    depth,
+                    count,
+                    outputRows,
+                    outputColumns,
+                    padding
+                );
 
-			return (ret, outputRows, outputColumns);
+                return (ret, outputRows, outputColumns);
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal IDeviceMemoryPtr VectorSoftmaxDerivative(IDeviceMemoryPtr a, uint size, uint ai = 1, CuStream* stream = null)
 		{
 			var ret = Allocate(size * size, stream);
-			InvokeMatrix(_softmaxDerivative, stream, size, size, a.DevicePointer, ret.DevicePointer, size, ai);
-			return ret;
+			try {
+                InvokeMatrix(_softmaxDerivative, stream, size, size, a.DevicePointer, ret.DevicePointer, size, ai);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal IDeviceMemoryPtr Reverse(IDeviceMemoryPtr a, uint size, CuStream* stream = null)
 		{
 			var ret = Allocate(size, stream);
-			Invoke(_reverse, stream, size, a.DevicePointer, ret.DevicePointer, size);
-			return ret;
+			try {
+                Invoke(_reverse, stream, size, a.DevicePointer, ret.DevicePointer, size);
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal void RotateInPlace(IDeviceMemoryPtr a, uint size, uint blockCount, CuStream* stream = null)
@@ -931,32 +1025,40 @@ namespace BrightData.Cuda
 			var outputRows = (rows - filterHeight) / yStride + 1;
 			var outputMatrixSize = outputColumns * outputRows;
 			var ret = Allocate(outputMatrixSize * depth * count, stream, true);
-			var indices = saveIndices ? Allocate(outputMatrixSize * depth * count, stream, true) : null;
-			var convolutions = GetConvolutions(rows, columns, filterWidth, filterHeight, xStride, yStride);
-			var size = convolutions.Count * depth * count;
+			IDeviceMemoryPtr? indices = null;
+			try {
+                indices = saveIndices ? Allocate(outputMatrixSize * depth * count, stream, true) : null;
+                var convolutions = GetConvolutions(rows, columns, filterWidth, filterHeight, xStride, yStride);
+                var size = convolutions.Count * depth * count;
 
-            Invoke(_tensorMaxPool, stream, size,
-                size,
-                tensor.DevicePointer,
-                ret.DevicePointer,
-                indices?.DevicePointer ?? new CuDevicePtr(),
-                convolutions.X.DevicePointer,
-                convolutions.Y.DevicePointer,
-                convolutions.Count,
-                rows,
-                columns,
-                depth,
-                count,
-                outputRows,
-                outputColumns,
-                filterWidth,
-                filterHeight,
-                xStride,
-                yStride,
-                saveIndices ? 1 : 0
-            );
+                Invoke(_tensorMaxPool, stream, size,
+                    size,
+                    tensor.DevicePointer,
+                    ret.DevicePointer,
+                    indices?.DevicePointer ?? new CuDevicePtr(),
+                    convolutions.X.DevicePointer,
+                    convolutions.Y.DevicePointer,
+                    convolutions.Count,
+                    rows,
+                    columns,
+                    depth,
+                    count,
+                    outputRows,
+                    outputColumns,
+                    filterWidth,
+                    filterHeight,
+                    xStride,
+                    yStride,
+                    saveIndices ? 1 : 0
+                );
 
-            return (ret, indices, outputRows, outputColumns);
+                return (ret, indices, outputRows, outputColumns);
+			}
+			catch {
+			    indices?.Dispose();
+			    ret.Dispose();
+			    throw;
+			}
         }
 
 		internal IDeviceMemoryPtr TensorReverseMaxPool(
@@ -976,26 +1078,32 @@ namespace BrightData.Cuda
         )
 		{
 			var ret = Allocate(outputRows * outputColumns * depth * count, stream, true);
-			var size = rows * columns * depth * count;
+			try {
+                var size = rows * columns * depth * count;
 
-			Invoke(_tensorReverseMaxPool, stream, size,
-				size,
-				tensor.DevicePointer, 
-				indices.DevicePointer,
-				ret.DevicePointer, 
-				rows, 
-				columns, 
-				depth, 
-				count,
-				outputRows, 
-				outputColumns, 
-				filterWidth, 
-				filterHeight,
-				xStride,
-				yStride
-            );
+                Invoke(_tensorReverseMaxPool, stream, size,
+                    size,
+                    tensor.DevicePointer,
+                    indices.DevicePointer,
+                    ret.DevicePointer,
+                    rows,
+                    columns,
+                    depth,
+                    count,
+                    outputRows,
+                    outputColumns,
+                    filterWidth,
+                    filterHeight,
+                    xStride,
+                    yStride
+                );
 
-			return ret;
+                return ret;
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
 		internal (IDeviceMemoryPtr Data, uint Rows, uint Columns, uint Depth) TensorIm2Col(
@@ -1015,26 +1123,32 @@ namespace BrightData.Cuda
 			var outputRows = convolutions.Count;
 			var outputColumns = filterSize * depth;
 			var ret = Allocate(outputRows * outputColumns * count, stream, true);
+			try {
 
-            Invoke(_tensorIm2Col, stream, ret.Size,
-                ret.Size,
-                tensor.DevicePointer,
-                ret.DevicePointer,
-                convolutions.X.DevicePointer,
-                convolutions.Y.DevicePointer,
-                rows,
-                columns,
-                depth,
-                count,
-                outputRows,
-                outputColumns,
-                convolutions.Count,
-                filterWidth,
-                filterHeight,
-                xStride,
-                yStride
-            );
-            return (ret, outputRows, outputColumns, count);
+                Invoke(_tensorIm2Col, stream, ret.Size,
+                    ret.Size,
+                    tensor.DevicePointer,
+                    ret.DevicePointer,
+                    convolutions.X.DevicePointer,
+                    convolutions.Y.DevicePointer,
+                    rows,
+                    columns,
+                    depth,
+                    count,
+                    outputRows,
+                    outputColumns,
+                    convolutions.Count,
+                    filterWidth,
+                    filterHeight,
+                    xStride,
+                    yStride
+                );
+                return (ret, outputRows, outputColumns, count);
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
         }
 
 		internal (IDeviceMemoryPtr Data, uint Rows, uint Columns, uint Depth, uint Count) TensorReverseIm2Col(
@@ -1054,31 +1168,37 @@ namespace BrightData.Cuda
             CuStream* stream = null
 		) {
 			var ret = Allocate(outputRows * outputColumns * outputDepth * count, stream, true);
+			try {
 
-            var convolutions = GetConvolutions(outputRows, outputColumns, filterWidth, filterHeight, xStride, yStride);
-            var size = depth * convolutions.Count * filterHeight * filterWidth * outputDepth * count;
-            Invoke(_tensorReverseIm2Col, stream, size,
-                size,
-                tensor.DevicePointer,
-                filters.DevicePointer,
-                ret.DevicePointer,
-                convolutions.X.DevicePointer,
-                convolutions.Y.DevicePointer,
-                rows,
-                columns,
-                depth,
-                count,
-                convolutions.Count,
-                filterWidth,
-                filterHeight,
-                xStride,
-                yStride,
-                outputRows,
-                outputColumns,
-                outputDepth
-            );
+                var convolutions = GetConvolutions(outputRows, outputColumns, filterWidth, filterHeight, xStride, yStride);
+                var size = depth * convolutions.Count * filterHeight * filterWidth * outputDepth * count;
+                Invoke(_tensorReverseIm2Col, stream, size,
+                    size,
+                    tensor.DevicePointer,
+                    filters.DevicePointer,
+                    ret.DevicePointer,
+                    convolutions.X.DevicePointer,
+                    convolutions.Y.DevicePointer,
+                    rows,
+                    columns,
+                    depth,
+                    count,
+                    convolutions.Count,
+                    filterWidth,
+                    filterHeight,
+                    xStride,
+                    yStride,
+                    outputRows,
+                    outputColumns,
+                    outputDepth
+                );
 
-            return (ret, outputRows, outputColumns, outputDepth, count);
+                return (ret, outputRows, outputColumns, outputDepth, count);
+			}
+			catch {
+			    ret.Dispose();
+			    throw;
+			}
 		}
 
         ConvolutionsData GetConvolutions(
@@ -1090,9 +1210,11 @@ namespace BrightData.Cuda
             uint yStride)
         {
             var list = ConvolutionHelper.Default(outputColumns, outputRows, filterWidth, filterHeight, xStride, yStride);
-            if (!_convolutionDataCache.TryGetValue(list, out var ret))
-                _convolutionDataCache.Add(list, ret = new ConvolutionsData(this, list));
-            return ret;
+            lock (_convolutionDataCache) {
+                if (!_convolutionDataCache.TryGetValue(list, out var ret))
+                    _convolutionDataCache.Add(list, ret = new ConvolutionsData(this, list));
+                return ret;
+            }
         }
 
         internal void MultiCosine(uint size, uint columns, uint rows, CuDevicePtr vectorPtr, CuDevicePtr compareToPtr, CuDevicePtr aa, CuDevicePtr ret, CuDevicePtr bb)
@@ -1157,21 +1279,29 @@ namespace BrightData.Cuda
             InvokeMatrix(_copyToMatrixColumns, stream, rows, columns, from.DevicePointer, to.DevicePointer, rows, columns);
         }
 
+        // A scratch reference can be disposed even after a result tensor takes its own reference.
+        internal IDeviceMemoryPtr AllocateOwned(uint size, bool setToZero = false)
+        {
+            var block = Allocate(size, null, setToZero);
+            block.AddRef();
+            return block;
+        }
+
         internal IDeviceMemoryPtr Allocate(uint size, CuStream* stream = null, bool setToZero = false)
         {
             IDeviceMemoryPtr ret;
             if (stream is null) {
                 // (ulong): a SizeT converts to uint too, and GetPtr(uint) would be chosen - and throw from 4 GiB on
                 var devicePtr = _memoryPool.GetPtr((ulong)DeviceMemoryBlockBase.Bytes(size));
-                var ptr = new CudaDeviceVariable<float>(devicePtr, false);
+                var ptr = new CudaDeviceVariable<float>(devicePtr, false, DeviceMemoryBlockBase.Bytes(size));
                 ret = new DeviceMemoryBlock(_memoryPool, ptr);
             }
             else
-                ret = new StreamDeviceMemoryBlock(*stream, size, false);
+                ret = new StreamDeviceMemoryBlock(*stream, size);
 
             if (setToZero) {
-				//MemClear(ret, size);
-                ret.Clear();
+                try { ret.Clear(); }
+                catch { ret.Dispose(); throw; }
             }
 
             return ret;
@@ -1183,10 +1313,10 @@ namespace BrightData.Cuda
 			_cuda.SetCurrent();
 		}
 
-        internal static IDeviceMemoryPtr Offset(IDeviceMemoryPtr ptr, SizeT offsetByElements, SizeT size)
+        internal static IDeviceMemoryPtr Offset(IDeviceMemoryPtr ptr, SizeT offsetByElements, SizeT size, bool retain = false)
 		{
 			var offsetPtr = ptr.DevicePointer.Pointer + (offsetByElements * FloatSize);
-			return new PtrToMemory(ptr, new CuDevicePtr(offsetPtr), size * FloatSize);
+			return new PtrToMemory(ptr, new CuDevicePtr(offsetPtr), size * FloatSize, retain);
 		}
 
         internal static IDeviceMemoryPtr OffsetByBlock(IDeviceMemoryPtr ptr, SizeT offsetIndex, SizeT blockSize)

@@ -25,18 +25,41 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
             public Action<IGraphContext, IGraphData> Start { get; } = start;
             public Action<IGraphContext[]> End { get; } = end;
         }
+        // A slot outlives the batch that supplied its matrix. Each lookup takes a
+        // separate scoped reference so replacing or clearing a slot is safe.
+        sealed class MemorySlot
+        {
+            readonly LinearAlgebraProvider<float> _provider;
+            readonly INumericSegment<float> _segment;
+            readonly uint _rows, _columns;
+
+            public MemorySlot(IMatrix<float> matrix)
+            {
+                _provider = matrix.LinearAlgebraProvider;
+                _rows = matrix.RowCount;
+                _columns = matrix.ColumnCount;
+                _segment = matrix.Segment;
+                _segment.AddRef();
+            }
+
+            public IMatrix<float> CreateView() => _provider.CreateMatrix(_rows, _columns, _segment);
+            public void Release() => _segment.Release();
+        }
+
         readonly ICreateGraphContext _createGraphContext = graphEngine;
         readonly ConcurrentQueue<IGraphOperation> _operationList = new();
-        readonly ConcurrentDictionary<string, IMatrix<float>> _memory = new();
+        readonly Dictionary<string, MemorySlot> _memory = new();
         readonly ConcurrentDictionary<MiniBatch.Sequence, Action<IGraphContext>> _continuationTable = new();
         readonly ConcurrentStack<AdditionalBatch> _additionalBatches = new();
 
         /// <inheritdoc />
         public void Dispose()
         {
-            foreach (var item in _memory)
-                item.Value.Dispose();
-            _memory.Clear();
+            lock (_memory) {
+                foreach (var slot in _memory.Values)
+                    slot.Release();
+                _memory.Clear();
+            }
         }
 
         /// <inheritdoc />
@@ -150,7 +173,10 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
         /// </summary>
         /// <param name="index"></param>
         /// <returns></returns>
-        public bool HasMemory(string index) => _memory.ContainsKey(index);
+        public bool HasMemory(string index)
+        {
+            lock (_memory) return _memory.ContainsKey(index);
+        }
 
         /// <summary>
         /// Returns a named memory slot
@@ -160,8 +186,10 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
         /// <exception cref="Exception"></exception>
         public IMatrix<float> GetMemory(string index)
         {
-            if (_memory.TryGetValue(index, out var output))
-                return output;
+            lock (_memory) {
+                if (_memory.TryGetValue(index, out var slot))
+                    return slot.CreateView();
+            }
             throw new Exception($"Memory not found: {index}");
         }
 
@@ -183,11 +211,15 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
         /// <param name="memory"></param>
         public void SetMemory(string index, IMatrix<float>? memory)
         {
-            if (memory == null) {
-                if (_memory.TryRemove(index, out var temp))
-                    temp.Dispose();
-            } else {
-                _memory[index] = memory;
+            lock (_memory) {
+                if (memory == null) {
+                    if (_memory.Remove(index, out var removed))
+                        removed.Release();
+                    return;
+                }
+                _memory.TryGetValue(index, out var previous);
+                _memory[index] = new MemorySlot(memory);
+                previous?.Release();
             }
         }
     }

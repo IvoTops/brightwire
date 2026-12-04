@@ -69,13 +69,12 @@ namespace BrightData.Cuda
         {
             var matrixSize = MatrixSize;
             var tensorMemory = Segment.GetDeviceMemoryPtr();
-            var ret = (CudaTensorSegment)Lap.CreateSegment(matrixSize, true);
-            var retMemory = ret.DeviceMemory;
+            using var retMemory = Provider.AllocateOwned(matrixSize, true);
             for (uint i = 0; i < Depth; i++) {
                 var ptrToMatrix = tensorMemory.Offset(i * matrixSize, matrixSize);
                 Provider.AddInPlace(retMemory, ptrToMatrix, matrixSize, 1f, 1f);
             }
-            return Lap.CreateMatrix(RowCount, ColumnCount, ret);
+            return Lap.CreateMatrix(RowCount, ColumnCount, Lap.CreateCudaTensorSegment(retMemory));
         }
 
         /// <inheritdoc />
@@ -84,8 +83,7 @@ namespace BrightData.Cuda
             var ptr = Segment.GetDeviceMemoryPtr();
             uint rowsA = RowCount, columnsARowsB = ColumnCount, columnsB = matrix.ColumnCount;
             float alpha = 1.0f, beta = 0.0f;
-            var outputPtr = Provider.Allocate(RowCount * columnsB * Depth);
-            var output = Lap.CreateTensor3D(Depth, RowCount, columnsB, Lap.CreateCudaTensorSegment(outputPtr));
+            using var outputPtr = Provider.AllocateOwned(RowCount * columnsB * Depth);
 
             var status = CudaBlasNativeMethods.cublasSgemmStridedBatched(Provider.Blas,
                 Operation.NonTranspose,
@@ -108,7 +106,7 @@ namespace BrightData.Cuda
             );
             if (status != CuBlasStatus.Success)
                 throw new CudaBlasException(status);
-            return output;
+            return Lap.CreateTensor3D(Depth, RowCount, columnsB, Lap.CreateCudaTensorSegment(outputPtr));
         }
 
         /// <inheritdoc />
@@ -136,8 +134,7 @@ namespace BrightData.Cuda
             var ptr2 = other.Segment.GetDeviceMemoryPtr();
             uint rowsA = RowCount, columnsA = ColumnCount, columnsB = other.Depth, rowsB = other.RowCount * other.ColumnCount, blockSize2 = columnsB * rowsB;
             float alpha = 1.0f, beta = 0.0f;
-            var outputPtr = Provider.Allocate(ColumnCount * columnsB * Depth);
-            var output = Lap.CreateTensor3D(Depth, columnsB, ColumnCount, Lap.CreateCudaTensorSegment(outputPtr));
+            using var outputPtr = Provider.AllocateOwned(ColumnCount * columnsB * Depth);
 
             var status = CudaBlasNativeMethods.cublasSgemmStridedBatched(Provider.Blas,
                 Operation.Transpose,
@@ -161,7 +158,7 @@ namespace BrightData.Cuda
             if (status != CuBlasStatus.Success)
                 throw new CudaBlasException(status);
 
-            return output;
+            return Lap.CreateTensor3D(Depth, columnsB, ColumnCount, Lap.CreateCudaTensorSegment(outputPtr));
         }
     }
 }

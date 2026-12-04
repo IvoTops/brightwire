@@ -38,12 +38,10 @@ namespace ExampleCode
             // IMPORTANT: set where to save training data files
             context.Set("DataFileDirectory", new DirectoryInfo(@"c:\data"));
 
-            if (useMkl && useCuda)
-                PerformanceTest.Run(new LinearAlgebraProvider<float>(context), new MklLinearAlgebraProvider(context), new CudaLinearAlgebraProvider(context));
-            else if (useMkl)
-                PerformanceTest.Run(new LinearAlgebraProvider<float>(context), new CudaLinearAlgebraProvider(context));
-            else
-                PerformanceTest.Run(new LinearAlgebraProvider<float>(context));
+            using (var cpu = new LinearAlgebraProvider<float>(context))
+            using (var mkl = useMkl ? new MklLinearAlgebraProvider(context) : null)
+            using (var cuda = useCuda ? new CudaLinearAlgebraProvider(context) : null)
+                PerformanceTest.Run(new LinearAlgebraProvider<float>?[] { cpu, mkl, cuda }.OfType<LinearAlgebraProvider<float>>().ToArray());
 
             await Xor(context, useMkl);
             await IrisClassification(context, useMkl);

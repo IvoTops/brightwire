@@ -4,64 +4,56 @@ using BrightData.Cuda.CudaToolkit.Types;
 
 namespace BrightData.Cuda.Helper
 {
-    internal unsafe class StreamDeviceMemoryBlock(CuStream stream, uint size, bool isStreamOwner) : DeviceMemoryBlockBase(Create(stream, size))
+    internal unsafe class StreamDeviceMemoryBlock(CuStream stream, uint size) : DeviceMemoryBlockBase(Create(stream, size))
     {
         static CudaDeviceVariable<float> Create(CuStream stream, uint size)
         {
             var ptr = new CuDevicePtr();
             var sizeInBytes = Bytes(size);
             DriverApiNativeMethods.MemoryManagement.cuMemAllocAsync(ref ptr, sizeInBytes, stream).CheckResult();
-            return new CudaDeviceVariable<float>(ptr, false);
+            return new CudaDeviceVariable<float>(ptr, false, sizeInBytes);
         }
 
         protected override void OnDispose()
         {
             DriverApiNativeMethods.MemoryManagement.cuMemFreeAsync(DevicePointer, stream).CheckResult();
-            if(isStreamOwner)
-                DriverApiNativeMethods.Streams.cuStreamDestroy_v2(stream).CheckResult();
         }
 
-        public override void CopyToDevice(float[] source)
-        {
-            fixed (float* ptr = &source[0]) {
-                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyHtoDAsync_v2(DevicePointer, (IntPtr)ptr, Bytes(source.Length), stream).CheckResult();
-            }
-        }
+        // A managed caller can move or reuse its buffer as soon as the copy returns.
+        // Keep it pinned until this stream has finished accessing host memory.
+        public override void CopyToDevice(float[] source) => CopyToDevice(source.AsSpan(0, (int)Math.Min(Size, source.Length)));
 
         public override void CopyToDevice(IDeviceMemoryPtr source)
         {
-            DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoDAsync_v2(DevicePointer, source.DevicePointer, Bytes(source.Size), stream).CheckResult();
+            DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoDAsync_v2(DevicePointer, source.DevicePointer, Bytes(Math.Min(Size, source.Size)), stream).CheckResult();
         }
 
         public override void CopyToDevice(ReadOnlySpan<float> span, uint targetOffset = 0)
         {
-            // the span's own length: Size values would read beyond the span and write beyond this block when targetOffset > 0
             CheckSpanCopy(Size, targetOffset, span.Length);
-            if (span.IsEmpty)
-                return;
+            if (span.IsEmpty) return;
             fixed (float* ptr = span)
-            {
-                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyHtoDAsync_v2(DevicePointer + Bytes(targetOffset), (IntPtr)ptr, Bytes(span.Length), stream).CheckResult();
-            }
+                CopyToDevice(ptr, 0, targetOffset, (uint)span.Length);
         }
 
         public override void CopyToDevice(float* ptr, uint sourceOffset, uint targetOffset, uint size)
         {
+            if ((ulong)targetOffset + size > Size)
+                throw new ArgumentOutOfRangeException(nameof(size));
+            if (size == 0) return;
             DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyHtoDAsync_v2(DevicePointer + Bytes(targetOffset), (IntPtr)(ptr + sourceOffset), Bytes(size), stream).CheckResult();
+            DriverApiNativeMethods.Streams.cuStreamSynchronize(stream).CheckResult();
         }
 
-        public override void CopyToHost(float[] target)
-        {
-            fixed (float* ptr = &target[0]) {
-                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoHAsync_v2((IntPtr)ptr, DevicePointer, Bytes(target.Length), stream).CheckResult();
-            }
-        }
+        public override void CopyToHost(float[] target) => CopyToHost(new ArraySegment<float>(target));
 
         public override void CopyToHost(ArraySegment<float> target)
         {
-            fixed (float* p = &target.Array![0]) {
-                var ptr = p + target.Offset; // p is a float*: the offset is in floats
-                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoHAsync_v2((IntPtr)ptr, DevicePointer, Bytes(target.Count), stream).CheckResult();
+            var count = Math.Min(Size, target.Count);
+            if (count == 0) return;
+            fixed (float* ptr = target.AsSpan()) {
+                DriverApiNativeMethods.AsynchronousMemcpyV2.cuMemcpyDtoHAsync_v2((IntPtr)ptr, DevicePointer, Bytes(count), stream).CheckResult();
+                DriverApiNativeMethods.Streams.cuStreamSynchronize(stream).CheckResult();
             }
         }
 

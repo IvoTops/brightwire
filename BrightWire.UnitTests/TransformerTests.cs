@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.Intrinsics;
 using System.Threading.Tasks;
 using BrightData;
+using BrightData.Avx512;
 using BrightData.Buffer.Vectorisation;
 using BrightData.LinearAlgebra;
 using BrightWire.ExecutionGraph;
@@ -98,32 +99,34 @@ namespace BrightWire.UnitTests
             return ret;
         }
 
-        static double[,] Attend(double[,] x, IMultiHeadSelfAttention attention)
+        static double[,] Attend(double[,] x, IMultiHeadSelfAttention attention, double[,]? memory = null)
         {
+            memory ??= x;
+            var keys = memory.GetLength(0);
             var rows = x.GetLength(0);
             var size = (int)attention.Size;
             var headSize = size / (int)attention.Heads;
-            var v = Project(x, attention.Value);
+            var v = Project(memory, attention.Value);
             var joined = new double[rows, size];
             if (attention.IsUniform) {
                 for (var j = 0; j < size; j++) {
                     double mean = 0;
-                    for (var i = 0; i < rows; i++)
-                        mean += v[i, j] / rows;
+                    for (var i = 0; i < keys; i++)
+                        mean += v[i, j] / keys;
                     for (var i = 0; i < rows; i++)
                         joined[i, j] = mean;
                 }
             }
             else {
                 var q = Project(x, attention.Query!);
-                var k = Project(x, attention.Key!);
+                var k = Project(memory, attention.Key!);
                 for (var h = 0; h < attention.Heads; h++) {
                     var from = h * headSize;
                     for (var i = 0; i < rows; i++) {
                         // row i's weights: the softmax of its query's products with every row's key
-                        var weights = new double[rows];
+                        var weights = new double[keys];
                         double sum = 0;
-                        for (var other = 0; other < rows; other++) {
+                        for (var other = 0; other < keys; other++) {
                             double score = 0;
                             for (var c = 0; c < headSize; c++)
                                 score += q[i, from + c] * k[other, from + c];
@@ -132,7 +135,7 @@ namespace BrightWire.UnitTests
                         }
                         for (var c = 0; c < headSize; c++) {
                             double value = 0;
-                            for (var other = 0; other < rows; other++)
+                            for (var other = 0; other < keys; other++)
                                 value += weights[other] / sum * v[other, from + c];
                             joined[i, from + c] = value;
                         }
@@ -140,6 +143,16 @@ namespace BrightWire.UnitTests
                 }
             }
             return Project(joined, attention.Output);
+        }
+
+        [Fact]
+        public void CrossAttentionMatchesRectangularReference()
+        {
+            using var attention = _factory.CreateCrossAttention(Size, Heads);
+            using var queries = Random(21, 3);
+            using var memory = Random(22, 7);
+            using var output = attention.Attend(queries, memory);
+            ShouldBe(output, Attend(ToArray(queries), attention, ToArray(memory)));
         }
 
         static double[,] Add(double[,] a, double[,] b)
@@ -1049,6 +1062,61 @@ namespace BrightWire.UnitTests
         /// Sets of rows, a set a mini batch: a row's target is its first value less the mean of the set's first values - a network
         /// that looks at one row at a time cannot know that mean
         /// </summary>
+        [Fact]
+        public void NamedMemorySurvivesItsSourceBatchAndReleasesReplacedValues()
+        {
+            var source = new SetSource(_lap, 2, 8);
+            var engine = _factory.CreateTrainingEngine(source, new SquaredError(), 0.01f, SetSource.SetSize + 1);
+            using var memory = new GraphExecutionContext(engine);
+            _lap.PushScope();
+            INumericSegment<float> segment;
+            try {
+                var matrix = _lap.CreateMatrix(2, 2, (r, c) => 1 + r + c);
+                segment = matrix.Segment;
+                memory.SetMemory("a", matrix);
+                memory.SetMemory("b", matrix);
+            }
+            finally { _lap.PopScope(); }
+
+            using (var view = memory.GetMemory("a")) {
+                using var replacement = _lap.CreateMatrix(1, 1, true);
+                memory.SetMemory("a", replacement);
+                memory.SetMemory("b", null);
+                Assert.True(segment.IsValid);
+                Assert.Equal(3f, view[1, 1]);
+            }
+            Assert.False(segment.IsValid);
+        }
+
+        sealed class ScopeCountingProvider(BrightDataContext context) : LinearAlgebraProvider<float>(context)
+        {
+            public int Depth => Scope.Count;
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task StoppingPredictionEarlyReleasesBatchScopes(bool trainingEngine)
+        {
+            using var context = new BrightDataContext(null, 0);
+            var lap = new ScopeCountingProvider(context);
+            context.LinearAlgebraProvider = lap;
+            var graph = context.CreateGraphFactory();
+            var source = new SetSource(lap, 3, 8);
+            var engine = graph.CreateTrainingEngine(source, new SquaredError(), 0.01f, SetSource.SetSize + 1);
+            graph.Connect(engine).AddFeedForward(1, "out").AddBackpropagation();
+            var results = trainingEngine
+                ? ((ExecutionGraph.Engine.TrainingEngine)engine).Execute(source, SetSource.SetSize + 1)
+                : graph.CreateExecutionEngine(engine.Graph).Execute(source, SetSource.SetSize + 1);
+
+            int originalDepth = lap.Depth;
+            await using (var iterator = results.GetAsyncEnumerator()) {
+                Assert.True(await iterator.MoveNextAsync());
+                Assert.True(lap.Depth > originalDepth);
+            }
+            Assert.Equal(originalDepth, lap.Depth);
+        }
+
         sealed class SetSource : IDataSource
         {
             public const int SetSize = 6, Width = 3;
@@ -1114,9 +1182,11 @@ namespace BrightWire.UnitTests
             }
         }
 
-        async Task<double> TrainOnSets(bool withEncoder, bool uniform)
+        async Task<double> TrainOnSets(bool withEncoder, bool uniform, bool useAvx512 = false)
         {
             using var context = new BrightDataContext(null, 0);
+            if (useAvx512)
+                context.UseAvx512();
             var graph = context.CreateGraphFactory();
             graph.CurrentPropertySet.Use(graph.GradientDescent.Adam).Use(graph.WeightInitialisation.Xavier);
             var source = new SetSource(context.LinearAlgebraProvider, 48, 7);
@@ -1140,19 +1210,26 @@ namespace BrightWire.UnitTests
             return loss;
         }
 
+        [BrightData.UnitTests.Helper.Avx512Fact]
+        public async Task TheAvx512EngineTrainsAnEncoderToLookAcrossTheRows()
+            => await VerifyEncoderTraining(true);
+
         [Fact]
         public async Task TheEngineTrainsAnEncoderToLookAcrossTheRows()
+            => await VerifyEncoderTraining(false);
+
+        async Task VerifyEncoderTraining(bool useAvx512)
         {
             // a row at a time: the set's mean stays unknown - a sixth of a value's variance (1 / 3) at SetSize 6, less what is known
             // of it from the row's own value
-            var alone = await TrainOnSets(false, false);
+            var alone = await TrainOnSets(false, false, useAvx512);
             alone.Should().BeGreaterThan(0.03);
 
             // with the block the rows see each other: the error falls far below that - with attention, and with its uniform kind
             // (the mean of the rows is all this target needs)
-            var attending = await TrainOnSets(true, false);
+            var attending = await TrainOnSets(true, false, useAvx512);
             attending.Should().BeLessThan(alone / 4);
-            var uniform = await TrainOnSets(true, true);
+            var uniform = await TrainOnSets(true, true, useAvx512);
             uniform.Should().BeLessThan(alone / 4);
         }
     }

@@ -126,7 +126,8 @@ namespace BrightData.Cuda.CudaToolkit.Types
         {
             if (_isDisposed)
                 throw new ObjectDisposedException(ToString());
-            var res = DriverApiNativeMethods.ContextManagement.cuCtxPopCurrent_v2(ref _context);
+            var popped = new CuContext();
+            var res = DriverApiNativeMethods.ContextManagement.cuCtxPopCurrent_v2(ref popped);
             if (res != CuResult.Success)
                 throw new CudaException(res);
         }

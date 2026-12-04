@@ -26,6 +26,8 @@ namespace BrightData.LinearAlgebra.VectorIndexing.IndexStrategy
 
         public void Dispose()
         {
+            _randomProjection.Dispose();
+            _projectionIndex.Dispose();
             Storage.Dispose();
         }
 

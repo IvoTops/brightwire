@@ -34,12 +34,18 @@ namespace BrightData.LinearAlgebra.VectorIndexing.Storage
                 FileOptions.RandomAccess | FileOptions.Asynchronous
             );
 
-            // Calculate current vector count
-            var fileLength = RandomAccess.GetLength(_fileHandle);
-            if (fileLength % (VectorSize * _elementSize) != 0)
-                throw new IOException("Corrupt vector storage file: size is not a multiple of vector size.");
+            try {
+                // Calculate current vector count
+                var fileLength = RandomAccess.GetLength(_fileHandle);
+                if (fileLength % (VectorSize * _elementSize) != 0)
+                    throw new IOException("Corrupt vector storage file: size is not a multiple of vector size.");
 
-            _vectorCount = fileLength / (VectorSize * _elementSize);
+                _vectorCount = fileLength / (VectorSize * _elementSize);
+            }
+            catch {
+                _fileHandle.Dispose();
+                throw;
+            }
         }
 
         public void Dispose()

@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Threading;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -29,21 +31,32 @@ namespace BrightData.LinearAlgebra
         /// </summary>
         protected LAP Lap;
 
+        ConcurrentDictionary<IDisposable, bool>? _owningScope;
+
         internal MutableTensorBase(INumericSegment<T> data, LAP lap) : base(data)
         {
             Segment = data;
             Segment.AddRef();
 
             Lap = lap;
-            Lap.AddToScope(this);
+            try {
+                _owningScope = Lap.RegisterScopedResource(this);
+            }
+            catch {
+                Segment.Release();
+                throw;
+            }
         }
 
         /// <inheritdoc />
         public void Dispose()
         {
             GC.SuppressFinalize(this);
-            Lap.RemoveFromScope(this);
-            Segment.Release();
+            var scope = Interlocked.Exchange(ref _owningScope, null);
+            if (scope != null) {
+                scope.TryRemove(this, out _);
+                Segment.Release();
+            }
         }
 
         /// <inheritdoc />
@@ -65,20 +78,26 @@ namespace BrightData.LinearAlgebra
         public override void Initialize(BrightDataContext context, BinaryReader reader)
         {
             var shape = reader.ReadStructArray<uint>();
-            Shape = shape;
             var size = shape.Aggregate(1, (p, c) => p * (int)c);
             var data = reader.ReadBytes(size * sizeof(T));
 
             if (context.LinearAlgebraProvider is not LAP lap)
                 throw new ArgumentException($"Expected linear algebra provider of type {typeof(T)}");
-            Lap = lap;
-            Lap.AddToScope(this);
-
-            Segment = Lap.CreateSegment((uint)size, false);
-            Segment.CopyFrom(MemoryMarshal.Cast<byte, T>(data));
-            Segment.AddRef();
-
-            ReadOnlySegment = Segment;
+            var segment = lap.CreateSegment((uint)size, false);
+            segment.AddRef();
+            try {
+                segment.CopyFrom(MemoryMarshal.Cast<byte, T>(data));
+                Dispose();
+                Shape = shape;
+                Lap = lap;
+                Segment = segment;
+                ReadOnlySegment = segment;
+                _owningScope = lap.RegisterScopedResource(this);
+            }
+            catch {
+                segment.Release();
+                throw;
+            }
         }
 
         /// <summary>

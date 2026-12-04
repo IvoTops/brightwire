@@ -12,12 +12,6 @@ namespace BrightWire.ExecutionGraph.Node.Gate
         class Backpropagation(MultiplyGate source, IMatrix<float> primary, IMatrix<float> secondary, NodeBase primarySource, NodeBase secondarySource)
             : BackpropagationBase<MultiplyGate>(source)
         {
-            protected override void DisposeMemory(bool isDisposing)
-            {
-                primary.Dispose();
-                secondary.Dispose();
-            }
-
             public override IEnumerable<(IGraphData Signal, IGraphContext Context, NodeBase? ToNode)> Backward(IGraphData errorSignal, IGraphContext context, NodeBase[] parents)
             {
                 var es = errorSignal.GetMatrix();

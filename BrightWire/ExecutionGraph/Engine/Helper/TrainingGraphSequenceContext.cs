@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Threading;
 using System.Linq;
 using System.Text;
 using System.Xml;
@@ -16,6 +18,8 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
         readonly List<ExecutionHistory> _forward = [];
         readonly Dictionary<NodeBase, ExecutionNode> _nodeExecution = [];
 
+        ConcurrentDictionary<IDisposable, bool>? _owningScope;
+
         public TrainingGraphSequenceContext(
             ILearningContext? learningContext, 
             GraphExecutionContext executionContext,
@@ -23,11 +27,20 @@ namespace BrightWire.ExecutionGraph.Engine.Helper
         {
             LearningContext = learningContext;
             ExecutionContext = executionContext;
+            if (learningContext != null)
+                _owningScope = LinearAlgebraProvider.RegisterScopedResource(this);
             BatchSequence.GraphContext = this;
         }
 
         public void Dispose()
         {
+            var scope = Interlocked.Exchange(ref _owningScope, null);
+            if (scope == null) return;
+            scope.TryRemove(this, out _);
+            foreach (var history in _forward)
+                history.Backpropagation?.Dispose();
+            _forward.Clear();
+            _nodeExecution.Clear();
         }
 
         public GraphExecutionContext ExecutionContext { get; }
